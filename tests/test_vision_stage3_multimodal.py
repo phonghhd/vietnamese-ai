@@ -165,18 +165,18 @@ def test_multimodal_vaidb_tenant_isolation_and_aes256_gcm(tmp_path: Path) -> Non
     enc_db = tmp_path / "encrypted_mm.vaidb"
     secret_key = "Multimodal-VAIDB-Secret-Key-2026!"
     with KhoDaPhuongThucVAIDB(duong_dan=enc_db, tenant_id="sec_org", encryption_key=secret_key) as enc_store:
-        enc_store.nap_hinh_anh("mat_01.png", contract, mo_ta="Hợp đồng bí mật Dự án Phượng Hoàng 999")
+        enc_store.nap_hinh_anh("mat_01.png", contract, mo_ta="Hợp đồng bí mật Dự án Phượng Hoàng mã 999888777")
 
     raw_bytes = enc_db.read_bytes()
     assert b"Phuong Hoang" not in raw_bytes
-    assert b"999" not in raw_bytes
+    assert b"999888777" not in raw_bytes
 
     with pytest.raises(ValueError, match="mã hóa AES-256-GCM"):
         KhoDaPhuongThucVAIDB(duong_dan=enc_db, tenant_id="sec_org")
 
     with KhoDaPhuongThucVAIDB(duong_dan=enc_db, tenant_id="sec_org", encryption_key=secret_key) as dec_store:
         assert dec_store.so_luong() == 1
-        hits = dec_store.tim_kiem_theo_van_ban("Phượng Hoàng 999")
+        hits = dec_store.tim_kiem_theo_van_ban("Phượng Hoàng 999888777")
         assert len(hits) == 1 and hits[0]["ma_anh"] == "mat_01.png"
         vhits = dec_store.tim_kiem_theo_anh(contract, top_k=1)
         assert len(vhits) == 1 and vhits[0]["ma_anh"] == "mat_01.png"
