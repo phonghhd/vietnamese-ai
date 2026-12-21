@@ -59,6 +59,7 @@ def test_gpt_model_native_lora_training_and_merge(tmp_path):
 
 
 def test_huggingface_wrapper_all_tasks_and_lora(tmp_path):
+    np.random.seed(42)
     # 1. Text Classification
     hf_cls = HuggingFaceWrapper()
     info = hf_cls.tai_model("phobert", nhiem_vu="text-classification", so_lop=2, che_do_offline=True)

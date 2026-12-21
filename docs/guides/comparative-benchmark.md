@@ -81,3 +81,29 @@ docker run --rm -v "$(pwd)/results:/results" vietnamese-ai-bench:31.0.4
   - Tốc độ tách từ tiếng Việt (`BoTachTuTiengVietSieuToc` + Rust Trie trên 100 điều khoản): **`354,047.7 từ/s`**
   - Truy hồi pháp lý mở (`legal_vn_corpus.jsonl` 100 điều khoản / `legal_vn_qa.jsonl` 35 câu hỏi, `RAGPipeline onnx_viet`): **Hit@1 = `100.0%`**, **Hit@3 = `100.0%`**, **MRR = `1.000`**.
 - Bảng phụ thuộc cốt lõi của `vietnamese-ai`: yêu cầu duy nhất `numpy>=1.20.0,<3.0.0` (các nhóm `[vietnamese-nlp]`, `[classic-ml]`, `[legal-rag]`, `[dl]`, `[rag]`, `[api]` là tùy chọn).
+
+---
+
+## 5. Kết Quả Đo Thực Tế Trên Server CPU & NVIDIA GPU (Modal Cloud — Zero-Mock)
+
+<!-- MODAL_BENCH_START -->
+*Số liệu đo trực tiếp (Zero-Mock) trên hạ tầng **Modal Cloud** ngày `2026-12-20 18:56:36 UTC`:*
+
+- **Server CPU**: `Modal Serverless Linux x86_64 (8 vCPU / 16 GiB container)`, Python `3.12.10`, `vietnamese_ai_rust` release build
+- **Server GPU**: `NVIDIA L4` (`22.08 GiB` VRAM, CUDA `13.2`, PyTorch `2.16.0+cu132`, BF16 GEMM `64.49 TFLOPS`)
+
+| Hạng mục đo thực tế (Modal Real Hardware) | Kết quả đo trực tiếp | Ghi chú kiểm chứng |
+|:---|:---|:---|
+| **Core Cold-Start & RAM (`vietnamese_ai`)** | **`24.2 ms`** \| RSS `145.61 MB` | Tiến trình cô lập trên Server CPU |
+| **Tách từ Tiếng Việt (Rust Trie)** | **`1,690,156.1 từ/s`** | `BoTachTuTiengVietSieuToc` trên 100 điều khoản thật |
+| **NLP FST & Viterbi DAG (Rust Native)** | FST **`2,994,367 từ/s`** \| Viterbi **`1,565,626 từ/s`** | Giải nhập nhằng 100% khớp Rust/Python |
+| **Native Rust HNSW-SQ8 (`20,000 × 384`)** | p50 **`0.044 ms`** \| **`24,665.5 QPS`** lô \| R@10 **`0.9688`** | Nén RAM `3.96×` (`7.401 MB`) |
+| **Chuỗi Zero-GPU Đầu-Cuối (Viterbi + HNSW-SQ8 + BitNet)** | **`0.4653 ms`** | `.vaidb` `2032.0 KB`, BitNet `0.3815 ms` |
+| **`.vaidb` Plaintext + FTS5 (`1,000 × 384`)** | Ingest **`2,016.5 chunks/s`** \| Vec p50 `0.921 ms` \| FTS5 p50 `2.632 ms` | `5.008 MB` trên đĩa |
+| **`.vaidb` Mã hóa AES-256-GCM (`1,000 × 384`)** | Ingest **`4,874.3 chunks/s`** \| Vec p50 `0.826 ms` \| Lex p50 `56.304 ms` | `4.094 MB`, Zero-Plaintext-Leak = `True` |
+| **`ViLegal-TempBench v2` Full Pipeline (160 điều / 84 QA)** | R@3 = **`0.9359`** \| MRR@10 = **`0.9068`** \| TVA = **`0.9872`** | TCA `12/12`, Abst. F1 `0.9231`, avg `9.777 ms` |
+| **GPU Dense Embedding (`intfloat/multilingual-e5-small` — 100 điều / 35 QA)** | Hit@1 = **`100.0%`** \| Hit@3 = **`100.0%`** \| MRR@10 = **`1.0000`** | Query encode `0.899 ms` trên CUDA |
+| **GPU Dense Embedding thuần (`ViLegal-TempBench v2` 160 điều)** | Hit@1 = **`57.7%`** \| Hit@3 = **`96.2%`** \| Hit@5 = **`100.0%`** | `1,187.4 docs/s` (không lọc thời gian → làm cơ sở đối chứng) |
+| **GPU Causal LM Inference (`Qwen/Qwen2.5-0.5B-Instruct`)** | **`30.03 tok/s`** \| TTFT `88.05 ms` \| Peak VRAM `1894.5 MB` | Sinh câu trả lời pháp lý tiếng Việt thật trên `torch.bfloat16` |
+| **GPU PEFT LoRA Fine-Tuning (`legal_vn_qa.jsonl`, 2 epochs)** | Loss **`2.4495 → 1.5119`** \| **`1,276.8 tok/s`** \| VRAM `3365.4 MB` | `5.966s`, Adapter `2.08 MB` (`0.109%` tham số) |
+<!-- MODAL_BENCH_END -->

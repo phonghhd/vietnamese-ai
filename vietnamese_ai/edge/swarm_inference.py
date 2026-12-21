@@ -23,6 +23,7 @@ import numpy as np
 
 from vietnamese_ai.edge.swarm_auth import (
     XacThucCumSwarm,
+    ky_thach_thuc_pin,
     phat_hien_ip_tailscale,
     tao_ma_pin_ngau_nhien,
 )
@@ -611,9 +612,7 @@ class NutSwarmCPU:
 
                 if ch_meta.get("trang_thai") == "challenge":
                     nonce = ch_meta["nonce"]
-                    key = str(self.ma_pin).encode("utf-8")
-                    msg = nonce.encode("utf-8")
-                    chu_ky = hmac.new(key, msg, hashlib.sha256).hexdigest()
+                    chu_ky = ky_thach_thuc_pin(nonce, str(self.ma_pin))
 
                     resp_req = {
                         "loai": "auth_response",

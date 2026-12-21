@@ -162,6 +162,9 @@ ocr-vn = [
 cloud-gpu = [
     "modal>=0.64.0",
 ]
+pqc = [
+    "cryptography>=46.0.0",
+]
 full = [
     "scikit-learn>=1.0.0",
     "pandas>=1.3.0",

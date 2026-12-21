@@ -2,23 +2,55 @@
 
 from __future__ import annotations
 
+import base64
+import contextlib
 import hashlib
 import heapq
 import json
 import math
+import os
 import re
+import secrets
 import sqlite3
 import threading
 import unicodedata
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple, Union
+from typing import Any, Dict, Iterator, List, Optional, Set, Tuple, Union
+
+try:
+    import fcntl as _fcntl
+except ImportError:
+    _fcntl = None  # type: ignore
 
 import numpy as np
 
 from vietnamese_ai.rag.vector_store import KetQuaTaiLieu
 from vietnamese_ai.utils.feature_status import TrangThaiTinhNang, gan_nhan_tinh_nang
+
+_VAIDB_ENC_TEXT_PREFIX = "enc:vaidb:v1:"
+_VAIDB_ENC_VEC_MAGIC = b"EVOVEC1"
+_VAIDB_KDF_CACHE: Dict[str, bytes] = {}
+_VAIDB_KDF_LOCK = threading.Lock()
+
+
+def _derive_vaidb_aes_key(raw_key: Union[str, bytes]) -> bytes:
+    """Derive a 256-bit AES-GCM key via PBKDF2-HMAC-SHA256 (process-memoized)."""
+    raw_bytes = raw_key if isinstance(raw_key, (bytes, bytearray)) else str(raw_key).encode("utf-8")
+    if len(raw_bytes) < 8:
+        raise ValueError("Khóa mã hóa .vaidb phải có tối thiểu 8 byte.")
+    fp = hashlib.sha256(bytes(raw_bytes)).hexdigest()
+    with _VAIDB_KDF_LOCK:
+        cached = _VAIDB_KDF_CACHE.get(fp)
+        if cached is not None:
+            return cached
+    derived = hashlib.pbkdf2_hmac("sha256", bytes(raw_bytes), b"evonet-vaidb-aes256gcm-v1", 100_000, dklen=32)
+    with _VAIDB_KDF_LOCK:
+        if len(_VAIDB_KDF_CACHE) > 32:
+            _VAIDB_KDF_CACHE.clear()
+        _VAIDB_KDF_CACHE[fp] = derived
+    return derived
 
 try:
     import vietnamese_ai_rust as _rust_core  # type: ignore
@@ -82,6 +114,8 @@ class KhoTriThucVAIDB:
         kich_thuoc: int = 384,
         khoang_cach: str = "cosine",
         suc_chua_toi_da: int = 500000,
+        tenant_id: str = "global",
+        encryption_key: Optional[Union[str, bytes]] = None,
     ) -> None:
         if khoang_cach not in ("cosine", "l2", "inner_product"):
             raise ValueError("khoang_cach phải là: cosine, l2, inner_product")
@@ -95,8 +129,28 @@ class KhoTriThucVAIDB:
         self.kich_thuoc = int(kich_thuoc)
         self.khoang_cach = khoang_cach
         self.suc_chua_toi_da = int(suc_chua_toi_da)
+        clean_tid = str(tenant_id or "global").strip() or "global"
+        if "\x00" in clean_tid or "\x1f" in clean_tid or len(clean_tid) > 96:
+            raise ValueError("tenant_id không hợp lệ cho KhoTriThucVAIDB.")
+        self.tenant_id = clean_tid
+
+        # Optional AES-256-GCM encryption-at-rest (explicit key or EVONET_VAIDB_ENCRYPTION_KEY)
+        raw_enc_key: Optional[Union[str, bytes]] = encryption_key
+        if raw_enc_key is None:
+            env_key = os.environ.get("EVONET_VAIDB_ENCRYPTION_KEY", "").strip()
+            raw_enc_key = env_key if env_key else None
+        self._aesgcm: Optional[Any] = None
+        if raw_enc_key is not None:
+            try:
+                from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+            except ImportError as exc:
+                raise RuntimeError(
+                    "Mã hóa .vaidb tại chỗ yêu cầu thư viện 'cryptography'. Cài: pip install 'cryptography>=42.0.0'"
+                ) from exc
+            self._aesgcm = AESGCM(_derive_vaidb_aes_key(raw_enc_key))
 
         self._lock = threading.RLock()
+        self._ipc_lock_path: Optional[Path] = None if self.la_bo_nho_tam else Path(f"{self.duong_dan_str}.lock")
         self._conn = sqlite3.connect(self.duong_dan_str, timeout=30.0, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._co_fts5 = False
@@ -105,6 +159,7 @@ class KhoTriThucVAIDB:
         self._vectors: Optional[np.ndarray] = None
         self._vector_norms: Optional[np.ndarray] = None
         self._vectors_normed: Optional[np.ndarray] = None
+        self._vec_bytes_cache: Optional[bytes] = None
         self._vec_storage: Optional[np.ndarray] = None
         self._norm_storage: Optional[np.ndarray] = None
         self._vec_capacity: int = 0
@@ -131,14 +186,99 @@ class KhoTriThucVAIDB:
         self._khoi_tao_luoc_do()
         self._nap_bo_nho_dem_vector()
 
-    def _khoi_tao_luoc_do(self) -> None:
-        """Khởi tạo cấu trúc bảng SQLite, WAL mode và bảng ảo FTS5."""
+    @contextlib.contextmanager
+    def _ipc_write_guard(self) -> Iterator[None]:
+        """Thread lock + inter-process POSIX flock + SQLite write serialization."""
         with self._lock:
+            lock_fp = None
+            if self._ipc_lock_path is not None and _fcntl is not None:
+                self._ipc_lock_path.parent.mkdir(parents=True, exist_ok=True)
+                lock_fp = open(self._ipc_lock_path, "a+b")
+                _fcntl.flock(lock_fp.fileno(), _fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                if lock_fp is not None:
+                    try:
+                        _fcntl.flock(lock_fp.fileno(), _fcntl.LOCK_UN)
+                    finally:
+                        lock_fp.close()
+
+    def _chunk_pk(self, ma: str) -> str:
+        return ma if self.tenant_id == "global" else f"{self.tenant_id}\x1f{ma}"
+
+    def _strip_chunk_pk(self, stored_pk: str) -> str:
+        prefix = f"{self.tenant_id}\x1f"
+        if self.tenant_id != "global" and stored_pk.startswith(prefix):
+            return stored_pk[len(prefix) :]
+        return stored_pk
+
+    def _doc_pk(self, ma_tai_lieu: str) -> str:
+        return ma_tai_lieu if self.tenant_id == "global" else f"{self.tenant_id}\x1f{ma_tai_lieu}"
+
+    def _strip_doc_pk(self, stored_pk: str) -> str:
+        prefix = f"{self.tenant_id}\x1f"
+        if self.tenant_id != "global" and stored_pk.startswith(prefix):
+            return stored_pk[len(prefix) :]
+        return stored_pk
+
+    def _enc_text(self, value: str, aad: str) -> str:
+        if self._aesgcm is None:
+            return value
+        nonce = secrets.token_bytes(12)
+        ct = self._aesgcm.encrypt(nonce, value.encode("utf-8"), aad.encode("utf-8"))
+        return _VAIDB_ENC_TEXT_PREFIX + base64.urlsafe_b64encode(nonce + ct).decode("ascii")
+
+    def _dec_text(self, stored: str, aad: str) -> str:
+        if not stored.startswith(_VAIDB_ENC_TEXT_PREFIX):
+            return stored
+        if self._aesgcm is None:
+            raise ValueError(
+                "Tệp .vaidb này chứa dữ liệu mã hóa AES-256-GCM; cần cung cấp encryption_key hoặc EVONET_VAIDB_ENCRYPTION_KEY."
+            )
+        raw = base64.urlsafe_b64decode(stored[len(_VAIDB_ENC_TEXT_PREFIX) :].encode("ascii"))
+        if len(raw) < 12 + 16:
+            raise ValueError("Payload văn bản mã hóa trong .vaidb bị cắt cụt/hỏng.")
+        nonce, ct = raw[:12], raw[12:]
+        try:
+            return self._aesgcm.decrypt(nonce, ct, aad.encode("utf-8")).decode("utf-8")
+        except Exception as exc:
+            raise ValueError(f"Giải mã bản ghi .vaidb thất bại (sai khóa hoặc dữ liệu bị giả mạo): {exc}") from exc
+
+    def _enc_vec(self, vec: np.ndarray, aad: str) -> bytes:
+        raw = np.ascontiguousarray(vec, dtype=np.float32).tobytes()
+        if self._aesgcm is None:
+            return raw
+        nonce = secrets.token_bytes(12)
+        ct = self._aesgcm.encrypt(nonce, raw, aad.encode("utf-8"))
+        return _VAIDB_ENC_VEC_MAGIC + nonce + ct
+
+    def _dec_vec(self, blob: bytes, aad: str) -> np.ndarray:
+        raw_b = bytes(blob)
+        if not raw_b.startswith(_VAIDB_ENC_VEC_MAGIC):
+            return np.frombuffer(raw_b, dtype=np.float32).copy()
+        if self._aesgcm is None:
+            raise ValueError(
+                "Vector trong tệp .vaidb đã được mã hóa AES-256-GCM; cần cung cấp encryption_key hoặc EVONET_VAIDB_ENCRYPTION_KEY."
+            )
+        body = raw_b[len(_VAIDB_ENC_VEC_MAGIC) :]
+        if len(body) < 12 + 16:
+            raise ValueError("Vector mã hóa trong .vaidb bị hỏng.")
+        nonce, ct = body[:12], body[12:]
+        try:
+            pt = self._aesgcm.decrypt(nonce, ct, aad.encode("utf-8"))
+        except Exception as exc:
+            raise ValueError(f"Giải mã vector .vaidb thất bại (sai khóa hoặc bị giả mạo): {exc}") from exc
+        return np.frombuffer(pt, dtype=np.float32).copy()
+
+    def _khoi_tao_luoc_do(self) -> None:
+        """Khởi tạo cấu trúc bảng SQLite, WAL mode, cô lập tenant theo hàng và bảng ảo FTS5."""
+        with self._ipc_write_guard():
             cur = self._conn.cursor()
             if not self.la_bo_nho_tam:
                 cur.execute("PRAGMA journal_mode=WAL;")
                 cur.execute("PRAGMA synchronous=NORMAL;")
-            cur.execute("PRAGMA busy_timeout=5000;")
+            cur.execute("PRAGMA busy_timeout=10000;")
             cur.execute("PRAGMA temp_store=MEMORY;")
 
             cur.execute(
@@ -153,6 +293,7 @@ class KhoTriThucVAIDB:
                 """
                 CREATE TABLE IF NOT EXISTS vai_documents (
                     ma_tai_lieu TEXT PRIMARY KEY,
+                    tenant_id TEXT NOT NULL DEFAULT 'global',
                     sha256_noi_dung TEXT NOT NULL,
                     duong_dan_nguon TEXT,
                     kich_thuoc_bytes INTEGER DEFAULT 0,
@@ -166,6 +307,7 @@ class KhoTriThucVAIDB:
                 """
                 CREATE TABLE IF NOT EXISTS vai_chunks (
                     ma_chunk TEXT PRIMARY KEY,
+                    tenant_id TEXT NOT NULL DEFAULT 'global',
                     ma_tai_lieu TEXT NOT NULL,
                     noi_dung TEXT NOT NULL,
                     noi_dung_khong_dau TEXT NOT NULL,
@@ -176,7 +318,14 @@ class KhoTriThucVAIDB:
                 )
                 """
             )
+            # Safe idempotent migration for pre-P2 .vaidb files lacking tenant_id column
+            for tbl in ("vai_documents", "vai_chunks"):
+                cols = {str(r["name"]) for r in cur.execute(f"PRAGMA table_info({tbl})").fetchall()}
+                if "tenant_id" not in cols:
+                    cur.execute(f"ALTER TABLE {tbl} ADD COLUMN tenant_id TEXT NOT NULL DEFAULT 'global'")
             cur.execute("CREATE INDEX IF NOT EXISTS idx_vai_chunks_doc ON vai_chunks(ma_tai_lieu)")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_vai_chunks_tenant_doc ON vai_chunks(tenant_id, ma_tai_lieu)")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_vai_docs_tenant ON vai_documents(tenant_id, ma_tai_lieu)")
             cur.execute(
                 """
                 CREATE TABLE IF NOT EXISTS vai_hnsw_meta (
@@ -248,15 +397,17 @@ class KhoTriThucVAIDB:
             self._conn.commit()
 
     def _nap_bo_nho_dem_vector(self) -> None:
-        """Nạp toàn bộ ma trận vector float32 và metadata từ SQLite lên RAM để truy vấn siêu tốc."""
+        """Nạp ma trận vector float32 và metadata thuộc đúng `self.tenant_id` từ SQLite lên RAM."""
         with self._lock:
             rows = self._conn.execute(
-                "SELECT ma_chunk, metadata_json, vector_blob, vector_norm FROM vai_chunks ORDER BY rowid ASC"
+                "SELECT ma_chunk, metadata_json, vector_blob, vector_norm FROM vai_chunks WHERE tenant_id = ? ORDER BY rowid ASC",
+                (self.tenant_id,),
             ).fetchall()
             self._ids.clear()
             self._metadata.clear()
             self._id_to_idx.clear()
             self._ivf_dirty = True
+            self._vec_bytes_cache = None
 
             if not rows:
                 self._vectors = None
@@ -270,12 +421,16 @@ class KhoTriThucVAIDB:
             vecs: List[np.ndarray] = []
             norms: List[float] = []
             for idx, row in enumerate(rows):
-                ma = str(row["ma_chunk"])
-                vec = np.frombuffer(row["vector_blob"], dtype=np.float32).copy()
+                stored_pk = str(row["ma_chunk"])
+                ma = self._strip_chunk_pk(stored_pk)
+                aad_vec = f"vaidb-vec:{self.tenant_id}:{stored_pk}"
+                aad_meta = f"vaidb-meta:{self.tenant_id}:{stored_pk}"
+                vec = self._dec_vec(row["vector_blob"], aad_vec)
                 if idx == 0 and vec.shape[0] != self.kich_thuoc:
                     self.kich_thuoc = int(vec.shape[0])
                 self._ids.append(ma)
-                self._metadata.append(json.loads(str(row["metadata_json"])))
+                meta_str = self._dec_text(str(row["metadata_json"]), aad_meta)
+                self._metadata.append(json.loads(meta_str))
                 self._id_to_idx[ma] = idx
                 vecs.append(vec)
                 norms.append(float(row["vector_norm"]))
@@ -290,8 +445,9 @@ class KhoTriThucVAIDB:
             self._vectors = self._vec_storage[:n_rows]
             self._vector_norms = self._norm_storage[:n_rows]
             self._vectors_normed = None
-            self._nap_hnsw_sql()
-            self._nap_chi_muc_luong_tu_sql()
+            if self.tenant_id == "global":
+                self._nap_hnsw_sql()
+                self._nap_chi_muc_luong_tu_sql()
 
     def _cap_nhat_kich_thuoc_meta(self, kich_thuoc_moi: int) -> None:
         """Đồng bộ kích thước vector mới vào bảng `vai_meta` khi kho còn trống."""
@@ -308,31 +464,45 @@ class KhoTriThucVAIDB:
         metadata: Dict[str, Any],
         now_iso: str,
     ) -> None:
-        """Ghi một bản ghi chunk + FTS5 trong cùng giao dịch SQLite hiện hành."""
+        """Ghi một bản ghi chunk (kèm cô lập tenant & mã hóa AES-256-GCM nếu bật) trong giao dịch SQLite."""
         ma_tai_lieu = str(metadata.get("tai_lieu_goc") or ma.split("_chunk_")[0])
         noi_dung = str(metadata.get("noi_dung") or metadata.get("page_content") or metadata.get("text") or "")
         khong_dau = _bo_dau_tieng_viet(noi_dung)
-        meta_json = json.dumps(metadata, ensure_ascii=False, default=str)
+        meta_with_tenant = {**metadata, "tenant_id": self.tenant_id}
+        meta_json = json.dumps(meta_with_tenant, ensure_ascii=False, default=str)
         vec_norm = float(np.linalg.norm(vector))
+
+        stored_pk = self._chunk_pk(ma)
+        aad_text = f"vaidb-txt:{self.tenant_id}:{stored_pk}"
+        aad_kd = f"vaidb-kd:{self.tenant_id}:{stored_pk}"
+        aad_meta = f"vaidb-meta:{self.tenant_id}:{stored_pk}"
+        aad_vec = f"vaidb-vec:{self.tenant_id}:{stored_pk}"
+
+        stored_nd = self._enc_text(noi_dung, aad_text)
+        stored_kd = self._enc_text(khong_dau, aad_kd)
+        stored_meta = self._enc_text(meta_json, aad_meta)
+        stored_vec = self._enc_vec(vector, aad_vec)
 
         self._conn.execute(
             """
             INSERT OR REPLACE INTO vai_chunks (
-                ma_chunk, ma_tai_lieu, noi_dung, noi_dung_khong_dau,
+                ma_chunk, tenant_id, ma_tai_lieu, noi_dung, noi_dung_khong_dau,
                 metadata_json, vector_blob, vector_norm, cap_nhat_luc
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (ma, ma_tai_lieu, noi_dung, khong_dau, meta_json, vector.tobytes(), vec_norm, now_iso),
+            (stored_pk, self.tenant_id, ma_tai_lieu, stored_nd, stored_kd, stored_meta, stored_vec, vec_norm, now_iso),
         )
         if self._co_fts5:
-            self._conn.execute("DELETE FROM vai_chunks_fts WHERE ma_chunk = ?", (ma,))
-            self._conn.execute(
-                """
-                INSERT INTO vai_chunks_fts (ma_chunk, ma_tai_lieu, noi_dung, noi_dung_khong_dau)
-                VALUES (?, ?, ?, ?)
-                """,
-                (ma, ma_tai_lieu, noi_dung, khong_dau),
-            )
+            self._conn.execute("DELETE FROM vai_chunks_fts WHERE ma_chunk = ?", (stored_pk,))
+            # NEVER leak plaintext chunks into unencrypted FTS5 table when AES-256-GCM encryption-at-rest is enabled!
+            if self._aesgcm is None:
+                self._conn.execute(
+                    """
+                    INSERT INTO vai_chunks_fts (ma_chunk, ma_tai_lieu, noi_dung, noi_dung_khong_dau)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (stored_pk, ma_tai_lieu, noi_dung, khong_dau),
+                )
 
     def chen(
         self,
@@ -343,14 +513,16 @@ class KhoTriThucVAIDB:
         """Chèn hoặc cập nhật bền vững một vector và metadata vào tệp `.vaidb`."""
         vec = np.asarray(vector, dtype=np.float32).flatten()
         meta = dict(metadata) if metadata else {}
+        meta["tenant_id"] = self.tenant_id
         now_iso = datetime.now(timezone.utc).isoformat()
 
-        with self._lock:
+        with self._ipc_write_guard():
             if len(self._ids) == 0 and vec.shape[0] != self.kich_thuoc:
                 self._cap_nhat_kich_thuoc_meta(int(vec.shape[0]))
                 self._vectors = None
                 self._vector_norms = None
                 self._vectors_normed = None
+                self._vec_bytes_cache = None
                 self._vec_storage = None
                 self._norm_storage = None
                 self._vec_capacity = 0
@@ -365,6 +537,7 @@ class KhoTriThucVAIDB:
             self._conn.commit()
 
             vec_norm = float(np.linalg.norm(vec))
+            self._vec_bytes_cache = None
             if ma in self._id_to_idx:
                 idx = self._id_to_idx[ma]
                 if self._vectors is not None:
@@ -419,7 +592,7 @@ class KhoTriThucVAIDB:
             return
 
         now_iso = datetime.now(timezone.utc).isoformat()
-        with self._lock:
+        with self._ipc_write_guard():
             if len(self._ids) == 0 and vecs.shape[1] != self.kich_thuoc:
                 self._cap_nhat_kich_thuoc_meta(int(vecs.shape[1]))
             if vecs.shape[1] != self.kich_thuoc:
@@ -430,6 +603,14 @@ class KhoTriThucVAIDB:
             self._conn.commit()
             self._nap_bo_nho_dem_vector()
 
+    def lam_moi(self) -> int:
+        """Nạp lại bộ nhớ đệm vector và metadata của tenant hiện tại từ đĩa (hữu ích khi đa tiến trình ghi)."""
+        with self._ipc_write_guard():
+            self._nap_bo_nho_dem_vector()
+            return len(self._ids)
+
+    reload = lam_moi
+
     def ghi_nhan_tai_lieu(
         self,
         ma_tai_lieu: str,
@@ -439,34 +620,46 @@ class KhoTriThucVAIDB:
         kich_thuoc_bytes: int = 0,
         metadata: Optional[Dict[str, Any]] = None,
     ) -> None:
-        """Ghi nhận hồ sơ tài liệu kèm mã băm SHA-256 để hỗ trợ đồng bộ tăng dần."""
+        """Ghi nhận hồ sơ tài liệu kèm mã băm SHA-256 (cô lập theo tenant & mã hóa nếu bật)."""
         now_iso = datetime.now(timezone.utc).isoformat()
-        with self._lock:
+        doc_pk = self._doc_pk(ma_tai_lieu)
+        meta_payload = {**(metadata or {}), "tenant_id": self.tenant_id}
+        stored_meta = self._enc_text(
+            json.dumps(meta_payload, ensure_ascii=False, default=str),
+            f"vaidb-docmeta:{self.tenant_id}:{doc_pk}",
+        )
+        stored_src = (
+            self._enc_text(str(duong_dan_nguon), f"vaidb-docsrc:{self.tenant_id}:{doc_pk}")
+            if duong_dan_nguon is not None
+            else None
+        )
+        with self._ipc_write_guard():
             self._conn.execute(
                 """
                 INSERT OR REPLACE INTO vai_documents (
-                    ma_tai_lieu, sha256_noi_dung, duong_dan_nguon,
+                    ma_tai_lieu, tenant_id, sha256_noi_dung, duong_dan_nguon,
                     kich_thuoc_bytes, so_chunks, metadata_json, cap_nhat_luc
-                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
-                    ma_tai_lieu,
+                    doc_pk,
+                    self.tenant_id,
                     sha256_noi_dung,
-                    duong_dan_nguon,
+                    stored_src,
                     int(kich_thuoc_bytes),
                     int(so_chunks),
-                    json.dumps(metadata or {}, ensure_ascii=False, default=str),
+                    stored_meta,
                     now_iso,
                 ),
             )
             self._conn.commit()
 
     def da_ton_tai_tai_lieu(self, ma_tai_lieu: str, sha256_noi_dung: Optional[str] = None) -> bool:
-        """Kiểm tra một tài liệu đã được lập chỉ mục với đúng mã băm nội dung SHA-256 hay chưa."""
+        """Kiểm tra một tài liệu đã được lập chỉ mục với đúng mã băm nội dung SHA-256 trong tenant hiện tại hay chưa."""
         with self._lock:
             row = self._conn.execute(
-                "SELECT sha256_noi_dung FROM vai_documents WHERE ma_tai_lieu = ?",
-                (ma_tai_lieu,),
+                "SELECT sha256_noi_dung FROM vai_documents WHERE ma_tai_lieu = ? AND tenant_id = ?",
+                (self._doc_pk(ma_tai_lieu), self.tenant_id),
             ).fetchone()
             if row is None:
                 return False
@@ -475,36 +668,53 @@ class KhoTriThucVAIDB:
             return str(row["sha256_noi_dung"]) == sha256_noi_dung
 
     def danh_sach_tai_lieu(self) -> List[Dict[str, Any]]:
-        """Trả về danh sách các tài liệu đã lập chỉ mục trong `.vaidb`."""
+        """Trả về danh sách các tài liệu đã lập chỉ mục thuộc `self.tenant_id` trong `.vaidb`."""
         with self._lock:
             rows = self._conn.execute(
                 """
                 SELECT ma_tai_lieu, sha256_noi_dung, duong_dan_nguon,
                        kich_thuoc_bytes, so_chunks, metadata_json, cap_nhat_luc
                 FROM vai_documents
+                WHERE tenant_id = ?
                 ORDER BY ma_tai_lieu ASC
-                """
+                """,
+                (self.tenant_id,),
             ).fetchall()
             if rows:
-                return [
-                    {
-                        "ma_tai_lieu": str(r["ma_tai_lieu"]),
-                        "sha256_noi_dung": str(r["sha256_noi_dung"]),
-                        "duong_dan_nguon": r["duong_dan_nguon"],
-                        "kich_thuoc_bytes": int(r["kich_thuoc_bytes"]),
-                        "so_chunks": int(r["so_chunks"]),
-                        "metadata": json.loads(str(r["metadata_json"] or "{}")),
-                        "cap_nhat_luc": str(r["cap_nhat_luc"]),
-                    }
-                    for r in rows
-                ]
+                out: List[Dict[str, Any]] = []
+                for r in rows:
+                    stored_pk = str(r["ma_tai_lieu"])
+                    raw_src = r["duong_dan_nguon"]
+                    src_val = (
+                        self._dec_text(str(raw_src), f"vaidb-docsrc:{self.tenant_id}:{stored_pk}")
+                        if raw_src is not None
+                        else None
+                    )
+                    meta_raw = self._dec_text(
+                        str(r["metadata_json"] or "{}"),
+                        f"vaidb-docmeta:{self.tenant_id}:{stored_pk}",
+                    )
+                    out.append(
+                        {
+                            "ma_tai_lieu": self._strip_doc_pk(stored_pk),
+                            "sha256_noi_dung": str(r["sha256_noi_dung"]),
+                            "duong_dan_nguon": src_val,
+                            "kich_thuoc_bytes": int(r["kich_thuoc_bytes"]),
+                            "so_chunks": int(r["so_chunks"]),
+                            "metadata": json.loads(meta_raw),
+                            "cap_nhat_luc": str(r["cap_nhat_luc"]),
+                        }
+                    )
+                return out
             fallback_rows = self._conn.execute(
                 """
                 SELECT ma_tai_lieu, COUNT(*) AS so_chunks, MAX(cap_nhat_luc) AS cap_nhat_luc
                 FROM vai_chunks
+                WHERE tenant_id = ?
                 GROUP BY ma_tai_lieu
                 ORDER BY ma_tai_lieu ASC
-                """
+                """,
+                (self.tenant_id,),
             ).fetchall()
             return [
                 {
@@ -520,33 +730,44 @@ class KhoTriThucVAIDB:
             ]
 
     def xoa(self, ma: str) -> bool:
-        """Xóa một chunk theo mã ID."""
-        with self._lock:
+        """Xóa một chunk theo mã ID thuộc `self.tenant_id`."""
+        with self._ipc_write_guard():
             if ma not in self._id_to_idx:
                 return False
-            self._conn.execute("DELETE FROM vai_chunks WHERE ma_chunk = ?", (ma,))
+            stored_pk = self._chunk_pk(ma)
+            self._conn.execute(
+                "DELETE FROM vai_chunks WHERE ma_chunk = ? AND tenant_id = ?",
+                (stored_pk, self.tenant_id),
+            )
             if self._co_fts5:
-                self._conn.execute("DELETE FROM vai_chunks_fts WHERE ma_chunk = ?", (ma,))
+                self._conn.execute("DELETE FROM vai_chunks_fts WHERE ma_chunk = ?", (stored_pk,))
             self._conn.commit()
             self._nap_bo_nho_dem_vector()
             return True
 
     def xoa_tai_lieu(self, ma_tai_lieu: str) -> int:
-        """Xóa toàn bộ chunks và hồ sơ của một tài liệu theo `ma_tai_lieu`."""
-        with self._lock:
+        """Xóa toàn bộ chunks và hồ sơ của một tài liệu theo `ma_tai_lieu` chỉ trong `self.tenant_id`."""
+        with self._ipc_write_guard():
+            chunk_pks = [
+                str(r["ma_chunk"])
+                for r in self._conn.execute(
+                    "SELECT ma_chunk FROM vai_chunks WHERE ma_tai_lieu = ? AND tenant_id = ?",
+                    (ma_tai_lieu, self.tenant_id),
+                ).fetchall()
+            ]
             cur = self._conn.execute(
-                "DELETE FROM vai_chunks WHERE ma_tai_lieu = ?",
-                (ma_tai_lieu,),
+                "DELETE FROM vai_chunks WHERE ma_tai_lieu = ? AND tenant_id = ?",
+                (ma_tai_lieu, self.tenant_id),
             )
             da_xoa = int(cur.rowcount or 0)
-            if self._co_fts5:
-                self._conn.execute(
-                    "DELETE FROM vai_chunks_fts WHERE ma_tai_lieu = ?",
-                    (ma_tai_lieu,),
+            if self._co_fts5 and chunk_pks:
+                self._conn.executemany(
+                    "DELETE FROM vai_chunks_fts WHERE ma_chunk = ?",
+                    [(pk,) for pk in chunk_pks],
                 )
             self._conn.execute(
-                "DELETE FROM vai_documents WHERE ma_tai_lieu = ?",
-                (ma_tai_lieu,),
+                "DELETE FROM vai_documents WHERE ma_tai_lieu = ? AND tenant_id = ?",
+                (self._doc_pk(ma_tai_lieu), self.tenant_id),
             )
             self._conn.commit()
             if da_xoa > 0:
@@ -554,20 +775,32 @@ class KhoTriThucVAIDB:
             return da_xoa
 
     def xoa_tat_ca(self) -> None:
-        """Xóa toàn bộ dữ liệu trong tệp `.vaidb`."""
-        with self._lock:
-            self._conn.execute("DELETE FROM vai_chunks")
-            self._conn.execute("DELETE FROM vai_documents")
-            self._conn.execute("DELETE FROM vai_hnsw_meta")
-            self._conn.execute("DELETE FROM vai_hnsw_nodes")
-            self._conn.execute("DELETE FROM vai_quant_index")
-            if self._co_fts5:
-                self._conn.execute("DELETE FROM vai_chunks_fts")
+        """Xóa toàn bộ dữ liệu của `self.tenant_id` trong tệp `.vaidb` (không ảnh hưởng tenant khác)."""
+        with self._ipc_write_guard():
+            chunk_pks = [
+                str(r["ma_chunk"])
+                for r in self._conn.execute(
+                    "SELECT ma_chunk FROM vai_chunks WHERE tenant_id = ?",
+                    (self.tenant_id,),
+                ).fetchall()
+            ]
+            self._conn.execute("DELETE FROM vai_chunks WHERE tenant_id = ?", (self.tenant_id,))
+            self._conn.execute("DELETE FROM vai_documents WHERE tenant_id = ?", (self.tenant_id,))
+            if self.tenant_id == "global":
+                self._conn.execute("DELETE FROM vai_hnsw_meta")
+                self._conn.execute("DELETE FROM vai_hnsw_nodes")
+                self._conn.execute("DELETE FROM vai_quant_index")
+            if self._co_fts5 and chunk_pks:
+                self._conn.executemany(
+                    "DELETE FROM vai_chunks_fts WHERE ma_chunk = ?",
+                    [(pk,) for pk in chunk_pks],
+                )
             self._conn.commit()
             self._ids.clear()
             self._vectors = None
             self._vector_norms = None
             self._vectors_normed = None
+            self._vec_bytes_cache = None
             self._vec_storage = None
             self._norm_storage = None
             self._vec_capacity = 0
@@ -597,12 +830,18 @@ class KhoTriThucVAIDB:
             return len(self._ids)
 
     def so_tai_lieu(self) -> int:
-        """Tổng số tài liệu gốc riêng biệt hiện có trong kho `.vaidb`."""
+        """Tổng số tài liệu gốc riêng biệt hiện có trong kho `.vaidb` thuộc `self.tenant_id`."""
         with self._lock:
-            row = self._conn.execute("SELECT COUNT(*) AS n FROM vai_documents").fetchone()
+            row = self._conn.execute(
+                "SELECT COUNT(*) AS n FROM vai_documents WHERE tenant_id = ?",
+                (self.tenant_id,),
+            ).fetchone()
             if row is not None and int(row["n"]) > 0:
                 return int(row["n"])
-            row_c = self._conn.execute("SELECT COUNT(DISTINCT ma_tai_lieu) AS n FROM vai_chunks").fetchone()
+            row_c = self._conn.execute(
+                "SELECT COUNT(DISTINCT ma_tai_lieu) AS n FROM vai_chunks WHERE tenant_id = ?",
+                (self.tenant_id,),
+            ).fetchone()
             return int(row_c["n"]) if row_c is not None else 0
 
     def danh_sach_ma(self) -> List[str]:
@@ -831,35 +1070,38 @@ class KhoTriThucVAIDB:
 
     def _luu_hnsw_sql(self) -> None:
         """Lưu bền vững đồ thị HNSW vào 2 bảng `vai_hnsw_meta` và `vai_hnsw_nodes` trong tệp `.vaidb`."""
-        self._conn.execute("DELETE FROM vai_hnsw_meta")
-        self._conn.execute("DELETE FROM vai_hnsw_nodes")
-        if self._hnsw_entry_point is None or not self._hnsw_layers:
-            self._conn.commit()
+        if self.tenant_id != "global":
             return
-        meta_rows = [
-            ("entry_point", str(self._hnsw_entry_point)),
-            ("max_level", str(self._hnsw_max_level)),
-            ("m", str(self._hnsw_m)),
-            ("ef_construction", str(self._hnsw_ef_construction)),
-            ("ef_search", str(self._hnsw_ef_search)),
-            ("so_nut", str(len(self._ids))),
-            ("khoang_cach", self.khoang_cach),
-            ("chu_ky_du_lieu", self._chu_ky_tap_ids()),
-        ]
-        self._conn.executemany(
-            "INSERT OR REPLACE INTO vai_hnsw_meta(khoa, gia_tri) VALUES (?, ?)",
-            meta_rows,
-        )
-        node_rows: List[Tuple[int, int, str]] = []
-        for tang, adj in enumerate(self._hnsw_layers):
-            for nut_idx, hang_xom in adj.items():
-                node_rows.append((int(nut_idx), int(tang), json.dumps(hang_xom)))
-        if node_rows:
+        with self._ipc_write_guard():
+            self._conn.execute("DELETE FROM vai_hnsw_meta")
+            self._conn.execute("DELETE FROM vai_hnsw_nodes")
+            if self._hnsw_entry_point is None or not self._hnsw_layers:
+                self._conn.commit()
+                return
+            meta_rows = [
+                ("entry_point", str(self._hnsw_entry_point)),
+                ("max_level", str(self._hnsw_max_level)),
+                ("m", str(self._hnsw_m)),
+                ("ef_construction", str(self._hnsw_ef_construction)),
+                ("ef_search", str(self._hnsw_ef_search)),
+                ("so_nut", str(len(self._ids))),
+                ("khoang_cach", self.khoang_cach),
+                ("chu_ky_du_lieu", self._chu_ky_tap_ids()),
+            ]
             self._conn.executemany(
-                "INSERT OR REPLACE INTO vai_hnsw_nodes(nut_idx, tang, hang_xom_json) VALUES (?, ?, ?)",
-                node_rows,
+                "INSERT OR REPLACE INTO vai_hnsw_meta(khoa, gia_tri) VALUES (?, ?)",
+                meta_rows,
             )
-        self._conn.commit()
+            node_rows: List[Tuple[int, int, str]] = []
+            for tang, adj in enumerate(self._hnsw_layers):
+                for nut_idx, hang_xom in adj.items():
+                    node_rows.append((int(nut_idx), int(tang), json.dumps(hang_xom)))
+            if node_rows:
+                self._conn.executemany(
+                    "INSERT OR REPLACE INTO vai_hnsw_nodes(nut_idx, tang, hang_xom_json) VALUES (?, ?, ?)",
+                    node_rows,
+                )
+            self._conn.commit()
 
     def _nap_hnsw_sql(self) -> bool:
         """Tự động nạp lại đồ thị HNSW bền vững từ `.vaidb` khi mở lại tệp nếu chữ ký dữ liệu còn khớp."""
@@ -999,24 +1241,27 @@ class KhoTriThucVAIDB:
 
     def _luu_chi_muc_luong_tu_sql(self) -> None:
         """Lưu bền vững chỉ mục lượng tử hóa / Rust HNSW dạng BLOB an toàn trong `.vaidb`."""
-        self._conn.execute("DELETE FROM vai_quant_index")
-        if self._quant_index is None or self._quant_dirty:
-            self._conn.commit()
+        if self.tenant_id != "global":
             return
-        blob = self._quant_index.luu_bytes()
-        meta_json = json.dumps(
-            {
-                "che_do": self._quant_index.che_do,
-                "so_nut": len(self._ids),
-                "khoang_cach": self.khoang_cach,
-                "chu_ky_du_lieu": self._chu_ky_tap_ids(),
-            }
-        ).encode("utf-8")
-        self._conn.executemany(
-            "INSERT OR REPLACE INTO vai_quant_index(khoa, gia_tri) VALUES (?, ?)",
-            [("meta", meta_json), ("blob", sqlite3.Binary(blob))],
-        )
-        self._conn.commit()
+        with self._ipc_write_guard():
+            self._conn.execute("DELETE FROM vai_quant_index")
+            if self._quant_index is None or self._quant_dirty:
+                self._conn.commit()
+                return
+            blob = self._quant_index.luu_bytes()
+            meta_json = json.dumps(
+                {
+                    "che_do": self._quant_index.che_do,
+                    "so_nut": len(self._ids),
+                    "khoang_cach": self.khoang_cach,
+                    "chu_ky_du_lieu": self._chu_ky_tap_ids(),
+                }
+            ).encode("utf-8")
+            self._conn.executemany(
+                "INSERT OR REPLACE INTO vai_quant_index(khoa, gia_tri) VALUES (?, ?)",
+                [("meta", meta_json), ("blob", sqlite3.Binary(blob))],
+            )
+            self._conn.commit()
 
     def _nap_chi_muc_luong_tu_sql(self) -> bool:
         """Khôi phục tự động chỉ mục lượng tử hóa / Rust HNSW từ `.vaidb` nếu dữ liệu chưa đổi."""
@@ -1216,7 +1461,11 @@ class KhoTriThucVAIDB:
                         ):
                             try:
                                 q_bytes = np.ascontiguousarray(query, dtype="<f4").tobytes()
-                                mat_bytes = np.ascontiguousarray(self._vectors, dtype="<f4").tobytes()
+                                if self._vec_bytes_cache is None:
+                                    self._vec_bytes_cache = np.ascontiguousarray(
+                                        self._vectors, dtype="<f4"
+                                    ).tobytes()
+                                mat_bytes = self._vec_bytes_cache
                                 k_fetch = min(len(self._ids), max(top_k, 1))
                                 rust_res = _rust_core.fast_top_k_cosine_bytes(
                                     q_bytes,
@@ -1290,7 +1539,7 @@ class KhoTriThucVAIDB:
             if not self._ids:
                 return []
 
-            if self._co_fts5:
+            if self._co_fts5 and self._aesgcm is None:
                 expr = _tao_truy_van_fts5(cau_hoi)
                 if not expr:
                     return []
@@ -1303,7 +1552,7 @@ class KhoTriThucVAIDB:
                         ORDER BY rank_bm25 ASC
                         LIMIT ?
                         """,
-                        (expr, max(top_k * 4, 20)),
+                        (expr, max(top_k * 8, 50)),
                     ).fetchall()
                 except sqlite3.OperationalError:
                     rows = []
@@ -1311,14 +1560,30 @@ class KhoTriThucVAIDB:
                 if not rows:
                     return []
 
-                raw_scores = [max(0.0, -float(r["rank_bm25"])) for r in rows]
-                max_raw = max(raw_scores) if raw_scores else 0.0
-                ket_qua: List[Dict[str, Any]] = []
-                for row, raw_s in zip(rows, raw_scores):
-                    ma = str(row["ma_chunk"])
+                # Strict row-level tenant isolation: filter to self.tenant_id BEFORE score normalization
+                prefix = f"{self.tenant_id}\x1f"
+                tenant_matches: List[Tuple[str, Dict[str, Any], float]] = []
+                for row in rows:
+                    stored_pk = str(row["ma_chunk"])
+                    if self.tenant_id == "global":
+                        if "\x1f" in stored_pk:
+                            continue
+                        ma = stored_pk
+                    else:
+                        if not stored_pk.startswith(prefix):
+                            continue
+                        ma = stored_pk[len(prefix) :]
                     meta = self.lay_metadata(ma)
                     if meta is None or not self._khop_bo_loc(meta, bo_loc):
                         continue
+                    tenant_matches.append((ma, meta, max(0.0, -float(row["rank_bm25"]))))
+
+                if not tenant_matches:
+                    return []
+
+                max_raw = max(item[2] for item in tenant_matches)
+                ket_qua: List[Dict[str, Any]] = []
+                for ma, meta, raw_s in tenant_matches:
                     diem_chuan = float(raw_s / max_raw) if max_raw > 0.0 else 1.0
                     if nguong is not None and diem_chuan < nguong:
                         continue
@@ -1350,6 +1615,7 @@ class KhoTriThucVAIDB:
                     scored.append((ov, idx))
             scored.sort(key=lambda x: x[0], reverse=True)
             out: List[Dict[str, Any]] = []
+            loai_tag = "fts_encrypted_memory" if self._aesgcm is not None else "fts_fallback"
             for sc, idx in scored[:top_k]:
                 if nguong is not None and sc < nguong:
                     continue
@@ -1358,7 +1624,7 @@ class KhoTriThucVAIDB:
                         "ma": self._ids[idx],
                         "diem": float(sc),
                         "metadata": dict(self._metadata[idx]),
-                        "loai": "fts_fallback",
+                        "loai": loai_tag,
                     }
                 )
             return out
@@ -1447,6 +1713,9 @@ class KhoTriThucVAIDB:
             return {
                 "dinh_dang": self.PHIEN_BAN_DINH_DANG,
                 "duong_dan": self.duong_dan_str,
+                "tenant_id": self.tenant_id,
+                "encrypted_at_rest": self._aesgcm is not None,
+                "inter_process_lock": bool(self._ipc_lock_path is not None and _fcntl is not None),
                 "so_tai_lieu": self.so_tai_lieu(),
                 "so_luong": len(self._ids),
                 "kich_thuoc": self.kich_thuoc,

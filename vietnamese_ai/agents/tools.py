@@ -230,10 +230,12 @@ def cong_cu_tim_kiem_web(tu_khoa: str) -> str:
     except ImportError:
         return "Lỗi: Cần cài đặt requests và beautifulsoup4 (pip install requests beautifulsoup4)"
 
+    from urllib.parse import quote as _url_quote
+
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36"
     }
-    url = f"https://html.duckduckgo.com/html/?q={requests.utils.quote(tu_khoa)}"
+    url = f"https://html.duckduckgo.com/html/?q={_url_quote(tu_khoa)}"
 
     try:
         response = requests.get(url, headers=headers, timeout=10)

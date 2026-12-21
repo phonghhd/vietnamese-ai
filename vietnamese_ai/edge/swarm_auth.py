@@ -13,8 +13,8 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
+import ipaddress
 import os
-import re
 import secrets
 import shutil
 import socket
@@ -89,10 +89,16 @@ def phat_hien_ip_tailscale() -> Optional[str]:
     return None
 
 
+_TAILSCALE_NET = ipaddress.IPv4Network("100.64.0.0/10")
+
+
 def _la_ip_tailscale_hop_le(ip: str) -> bool:
-    """Kiểm tra một chuỗi IP có thuộc dải Tailscale CGNAT (100.64.0.0/10) hay không."""
-    mau_ip = r"^100\.(6[4-9]|[7-9][0-9]|1[0-1][0-9]|12[0-7])\.\d{1,3}\.\d{1,3}$"
-    return bool(re.match(mau_ip, ip.strip()))
+    """Kiểm tra một chuỗi IPv4 hợp lệ có thuộc dải Tailscale CGNAT (100.64.0.0/10) hay không."""
+    try:
+        addr = ipaddress.IPv4Address(str(ip or "").strip())
+        return addr in _TAILSCALE_NET
+    except ValueError:
+        return False
 
 
 def tao_ma_pin_ngau_nhien(do_dai: int = 6) -> str:
@@ -100,6 +106,16 @@ def tao_ma_pin_ngau_nhien(do_dai: int = 6) -> str:
     gioi_han = 10**do_dai
     so_ngau_nhien = secrets.randbelow(gioi_han)
     return f"{so_ngau_nhien:0{do_dai}d}"
+
+
+def ky_thach_thuc_pin(nonce: str, pin: str) -> str:
+    """
+    Tạo chữ ký số phản hồi thách thức bằng PBKDF2-HMAC-SHA256 giãn khóa + HMAC-SHA256
+    (làm chậm tấn công brute-force offline mã PIN 6 số lên 100.000 lần).
+    """
+    salt = b"evonet-swarm-pin-v2:" + nonce.encode("utf-8")
+    stretched_key = hashlib.pbkdf2_hmac("sha256", str(pin).encode("utf-8"), salt, 100_000)
+    return hmac.new(stretched_key, nonce.encode("utf-8"), hashlib.sha256).hexdigest()
 
 
 class XacThucCumSwarm:
@@ -151,6 +167,18 @@ class XacThucCumSwarm:
         """
         with self._lock:
             bay_gio = time.time()
+            # Bound IP failure & lockout dictionaries to prevent unbounded memory DoS under IP spoofing
+            if len(self._lich_su_that_bai) >= 4096:
+                stale_ips = [k for k, vals in self._lich_su_that_bai.items() if not vals or (bay_gio - vals[-1]) > 60.0]
+                for k in stale_ips[:1024]:
+                    self._lich_su_that_bai.pop(k, None)
+                if len(self._lich_su_that_bai) >= 4096:
+                    for k in list(self._lich_su_that_bai.keys())[:512]:
+                        self._lich_su_that_bai.pop(k, None)
+            if len(self._ip_bi_khoa) >= 4096:
+                expired_locks = [k for k, exp in self._ip_bi_khoa.items() if bay_gio >= exp]
+                for k in expired_locks[:1024]:
+                    self._ip_bi_khoa.pop(k, None)
             ds = self._lich_su_that_bai.setdefault(ip, [])
             ds = [t for t in ds if bay_gio - t <= 60.0]
             ds.append(bay_gio)
@@ -191,12 +219,11 @@ class XacThucCumSwarm:
 
     def ky_thach_thuc(self, nonce: str, pin: Optional[str] = None) -> str:
         """
-        Tạo chữ ký số phản hồi thách thức bằng mã băm HMAC-SHA256 với mã PIN.
+        Tạo chữ ký số phản hồi thách thức bằng PBKDF2-HMAC-SHA256 giãn khóa + HMAC-SHA256
+        (làm chậm tấn công brute-force offline mã PIN 6 số lên 100.000 lần).
         """
         pin_dung = pin if pin is not None else self.ma_pin
-        key = pin_dung.encode("utf-8")
-        msg = nonce.encode("utf-8")
-        return hmac.new(key, msg, hashlib.sha256).hexdigest()
+        return ky_thach_thuc_pin(nonce, pin_dung)
 
     def xac_minh_thach_thuc(self, nonce: str, chu_ky_nhan_duoc: str, pin: Optional[str] = None) -> bool:
         """

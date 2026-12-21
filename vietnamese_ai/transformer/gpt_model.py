@@ -1143,8 +1143,7 @@ class GPTModel:
 
     @classmethod
     def tai(cls, duong_dan: str) -> "GPTModel":
-        """Tải mô hình GPTModel từ file đã lưu."""
-        import pickle
+        """Tải mô hình GPTModel an toàn qua LuuTai.tai_mo_hinh (RestrictedUnpickler + kiểm tra .sig)."""
+        from vietnamese_ai.utils.io_utils import LuuTai
 
-        with open(duong_dan, "rb") as f:
-            return pickle.load(f)
+        return LuuTai.tai_mo_hinh(duong_dan)

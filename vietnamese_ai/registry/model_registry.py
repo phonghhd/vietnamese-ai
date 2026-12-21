@@ -75,10 +75,23 @@ class QuanLyMoHinh:
         if version is None:
             version = datetime.now().strftime("%Y%m%d_%H%M%S")
 
+        import re as _re
+
+        for _lbl, _val in (("ten", ten), ("version", version)):
+            if (
+                not isinstance(_val, str)
+                or not _re.fullmatch(r"[A-Za-z0-9._-]{1,80}", _val)
+                or ".." in _val
+            ):
+                raise ValueError(f"Giá trị {_lbl} không hợp lệ (chặn path traversal): {_val!r}")
+
         if ten not in self._metadata:
             self._metadata[ten] = {"versions": {}, "aliases": {}}
 
-        duong_dan_model = self.duong_dan / ten / version
+        base_root = self.duong_dan.resolve()
+        duong_dan_model = (base_root / ten / version).resolve()
+        if base_root not in duong_dan_model.parents:
+            raise ValueError("Đường dẫn model vượt ra ngoài thư mục registry.")
         duong_dan_model.mkdir(parents=True, exist_ok=True)
 
         loai_mo_hinh = mo_hinh.__class__.__name__

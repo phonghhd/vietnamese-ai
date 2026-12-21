@@ -16,9 +16,11 @@ def viet_code_an_toan(file_name: str, ma_nguon: str, ma_test: Optional[str] = No
     base_dir = os.path.abspath("scratch")
     os.makedirs(base_dir, exist_ok=True)
 
-    # Chỉ cho phép lưu vào scratch
-    if ".." in file_name or "/" in file_name:
-        return "Lỗi Bảo mật: Tên file không được chứa đường dẫn."
+    # Chỉ cho phép lưu vào scratch với tên file Python hợp lệ (chặn traversal, backslash, shell chars)
+    import re as _re
+
+    if not isinstance(file_name, str) or not _re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}\.py", file_name):
+        return "Lỗi Bảo mật: Tên file chỉ được chứa chữ cái, số, dấu gạch dưới và kết thúc bằng '.py'."
 
     file_path = os.path.join(base_dir, file_name)
     test_path = os.path.join(base_dir, f"test_{file_name}")
@@ -52,15 +54,31 @@ def viet_code_an_toan(file_name: str, ma_nguon: str, ma_test: Optional[str] = No
         with open(test_path, "w", encoding="utf-8") as f:
             f.write(ma_test)
 
-        # Chạy Pytest trong thư mục scratch
+        # Chạy Pytest trong môi trường cô lập (xóa toàn bộ biến môi trường bí mật/API key của host!)
         try:
             python_path = sys.executable
-            env_test = dict(os.environ)
-            old_pp = env_test.get("PYTHONPATH", "")
-            env_test["PYTHONPATH"] = f"{base_dir}{os.pathsep}{old_pp}" if old_pp else base_dir
+            env_test = {
+                "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                "PYTHONPATH": base_dir,
+                "HOME": base_dir,
+                "TMPDIR": base_dir,
+                "PYTHONDONTWRITEBYTECODE": "1",
+            }
 
             result = subprocess.run(
-                [python_path, "-m", "pytest", test_path, "-v"],
+                [
+                    python_path,
+                    "-I",
+                    "-m",
+                    "pytest",
+                    test_path,
+                    "-v",
+                    "--noconftest",
+                    "-o",
+                    "addopts=",
+                    "-p",
+                    "no:cacheprovider",
+                ],
                 capture_output=True,
                 text=True,
                 timeout=10,

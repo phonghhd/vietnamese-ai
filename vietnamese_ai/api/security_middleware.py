@@ -32,40 +32,69 @@ class AISecurityMiddleware(BaseHTTPMiddleware):
         self.ghi_log = ghi_log
         self.logger = logging.getLogger("AISecurity")
 
+    @staticmethod
+    def _trich_xuat_van_ban_content(content: Any) -> list[str]:
+        if isinstance(content, str):
+            return [content] if content else []
+        if isinstance(content, list):
+            parts: list[str] = []
+            for item in content:
+                if isinstance(item, str):
+                    parts.append(item)
+                elif isinstance(item, dict):
+                    for k in ("text", "content", "input_text"):
+                        v = item.get(k)
+                        if isinstance(v, str) and v:
+                            parts.append(v)
+            return parts
+        return [str(content)] if content is not None else []
+
     async def dispatch(self, request: Request, call_next: Callable) -> Any:
-        # Chỉ quét các endpoint liên quan đến sinh văn bản (Completions)
-        if request.url.path.endswith("/completions"):
-            try:
-                # Đọc body stream của FastAPI
-                body = await request.body()
-                if body:
+        # Quét mọi endpoint nhận prompt/messages (OpenAI completions, chat, generate, query, rag)
+        p = request.url.path.rstrip("/")
+        should_scan = request.method.upper() == "POST" and any(
+            p.endswith(suf) for suf in ("/completions", "/chat", "/generate", "/query", "/rag")
+        )
+        if should_scan:
+            body = await request.body()
+            if body:
+                try:
                     data = json.loads(body.decode("utf-8"))
-                    messages = data.get("messages", [])
+                except (UnicodeDecodeError, json.JSONDecodeError):
+                    # Fail-closed: từ chối JSON/UTF-8 lỗi thay vì bỏ qua tường lửa AI
+                    return JSONResponse(
+                        status_code=400,
+                        content={
+                            "error": "MalformedPayload",
+                            "message": "Yêu cầu chứa JSON/UTF-8 không hợp lệ và đã bị Tường lửa AI từ chối.",
+                        },
+                    )
+                if isinstance(data, dict):
+                    texts_to_scan: list[str] = []
+                    for key in ("prompt", "query", "message", "input"):
+                        if key in data:
+                            texts_to_scan.extend(self._trich_xuat_van_ban_content(data[key]))
+                    messages = data.get("messages")
+                    if isinstance(messages, list):
+                        for msg in messages:
+                            if isinstance(msg, dict) and msg.get("role") in ("user", "system", "tool", None):
+                                texts_to_scan.extend(self._trich_xuat_van_ban_content(msg.get("content")))
 
-                    # Quét qua nội dung của tất cả các user messages
-                    for msg in messages:
-                        if msg.get("role") == "user":
-                            noi_dung = msg.get("content", "")
-                            an_toan, ly_do = self.tuong_lua.kiem_tra_prompt(noi_dung)
-
-                            if not an_toan:
-                                if self.ghi_log:
-                                    nguon = request.client.host if request.client else "unknown"
-                                    self.logger.warning(
-                                        f"BẢO MẬT: Đã chặn truy vấn độc hại. Lý do: {ly_do}. Nguồn: {nguon}"
-                                    )
-
-                                return JSONResponse(
-                                    status_code=400,
-                                    content={
-                                        "error": "SecurityViolation",
-                                        "message": f"Yêu cầu đã bị Tường lửa AI chặn. Lý do: {ly_do}",
-                                    },
+                    for noi_dung in texts_to_scan:
+                        an_toan, ly_do = self.tuong_lua.kiem_tra_prompt(noi_dung)
+                        if not an_toan:
+                            if self.ghi_log:
+                                nguon = request.client.host if request.client else "unknown"
+                                self.logger.warning(
+                                    f"BẢO MẬT: Đã chặn truy vấn độc hại. Lý do: {ly_do}. Nguồn: {nguon}"
                                 )
-            except Exception:
-                # Nếu không phải JSON hợp lệ hoặc có lỗi parse, bỏ qua việc quét
-                # (Lỗi này sẽ được FastAPI xử lý pydantic validation sau)
-                pass
+                            return JSONResponse(
+                                status_code=400,
+                                content={
+                                    "error": "SecurityViolation",
+                                    "message": f"Yêu cầu đã bị Tường lửa AI chặn. Lý do: {ly_do}",
+                                },
+                            )
 
         # Tiếp tục xử lý request bình thường nếu an toàn
         return await call_next(request)

@@ -1,6 +1,7 @@
 """FastAPIServer - API Server tương thích chuẩn OpenAI (SSE Streaming, Tool Calling, OpenTelemetry & Prometheus)."""
 
 import json
+import os
 import threading
 import time
 import uuid
@@ -324,22 +325,46 @@ class FastAPIServer:
 
         self.app = FastAPI(title=ten, description="Vietnamese AI Framework API")
 
-        # CORS an toàn (không bật allow_credentials=True khi allow_origins=["*"])
-        self.app.add_middleware(
-            CORSMiddleware,
-            allow_origins=["*"],
-            allow_credentials=False,
-            allow_methods=["GET", "POST", "OPTIONS"],
-            allow_headers=["*"],
-        )
-
-        # Security Firewall
+        # Security Firewall (runs inside auth middleware so unauthenticated traffic gets 401 first)
         try:
             from vietnamese_ai.api.security_middleware import AISecurityMiddleware
 
             self.app.add_middleware(AISecurityMiddleware, ghi_log=True)
         except ImportError:
             self.logger.warning("Không thể tải Security Middleware.")
+
+        # Optional Bearer/API-Key guard when VAI_API_KEY is configured
+        configured_api_key = os.environ.get("VAI_API_KEY", "").strip()
+        if configured_api_key:
+            import hmac as _hmac
+
+            from fastapi.responses import JSONResponse as _JSONResponse
+
+            @self.app.middleware("http")
+            async def _api_key_auth_middleware(request: Any, call_next: Any):
+                p = request.url.path
+                if request.method == "OPTIONS" or p in ("/health", "/ready", "/metrics"):
+                    return await call_next(request)
+                auth_hdr = (request.headers.get("Authorization") or "").strip()
+                got_key = auth_hdr[7:].strip() if auth_hdr.startswith("Bearer ") else (request.headers.get("X-API-Key") or "").strip()
+                if not got_key or not _hmac.compare_digest(got_key, configured_api_key):
+                    return _JSONResponse(status_code=401, content={"error": "Unauthorized: invalid or missing API key."})
+                return await call_next(request)
+
+        # CORS an toàn (mặc định chỉ cho phép localhost; tùy biến qua VAI_CORS_ORIGINS)
+        # Added last so Starlette executes it outermost (covers OPTIONS preflight and 400/401 errors).
+        raw_cors = os.environ.get(
+            "VAI_CORS_ORIGINS",
+            "http://localhost:3000,http://127.0.0.1:3000,http://localhost:7860,http://127.0.0.1:7860,http://localhost:8000,http://127.0.0.1:8000",
+        )
+        cors_origins = [o.strip() for o in raw_cors.split(",") if o.strip()]
+        self.app.add_middleware(
+            CORSMiddleware,
+            allow_origins=cors_origins,
+            allow_credentials=False,
+            allow_methods=["GET", "POST", "OPTIONS"],
+            allow_headers=["Authorization", "Content-Type", "X-API-Key"],
+        )
 
         self._setup_routes()
 
@@ -910,7 +935,8 @@ class FastAPIServer:
                     if tool_calls is not None:
                         noi_dung_tool: Optional[str] = None
                         ly_do_ket_thuc = "tool_calls"
-                        if self.thuc_thi_tool_tu_dong or getattr(request, "auto_execute_tools", False):
+                        # P0: Only server-side policy (`self.thuc_thi_tool_tu_dong`) may trigger auto tool execution (never trust client flag!)
+                        if self.thuc_thi_tool_tu_dong:
                             _, executors = self._trich_xuat_tools_tu_he_thong()
                             ket_qua_tools: List[str] = []
                             for tc in tool_calls:
@@ -1082,9 +1108,13 @@ class FastAPIServer:
                 except Exception:
                     pass
 
-    def chay(self, host: str = "0.0.0.0", port: int = 8000):
-        """Chạy server với Uvicorn."""
+    def chay(self, host: str = "127.0.0.1", port: int = 8000):
+        """Chạy server với Uvicorn (mặc định bind 127.0.0.1 an toàn; chỉ mở 0.0.0.0 khi thiết lập VAI_API_KEY)."""
         import uvicorn
 
+        if host in ("0.0.0.0", "::") and not os.environ.get("VAI_API_KEY", "").strip():
+            self.logger.warning(
+                f"CẢNH BÁO BẢO MẬT: Đang mở FastAPIServer ra mạng công cộng ({host}:{port}) mà chưa đặt VAI_API_KEY!"
+            )
         self.logger.info(f"Khởi động FastAPI Server tại http://{host}:{port}")
         uvicorn.run(self.app, host=host, port=port)

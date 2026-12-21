@@ -60,6 +60,8 @@ class RAGPipeline:
         bat_tuong_lua: bool = True,
         che_do_hanh_chinh: bool = False,
         bo_toi_uu_hanh_chinh: Optional[Any] = None,
+        tenant_id: str = "global",
+        vaidb_encryption_key: Optional[Union[str, bytes]] = None,
     ):
         self.ham_sinh = ham_sinh
         self.top_k = top_k
@@ -68,6 +70,7 @@ class RAGPipeline:
         self.enable_extreme_hardware = enable_extreme_hardware
         self.backend = backend
         self.duong_dan_vaidb = str(duong_dan_vaidb) if duong_dan_vaidb is not None else None
+        self.tenant_id = (str(tenant_id or "global").strip() or "global")
         self.che_do_hanh_chinh = che_do_hanh_chinh
         self.bo_toi_uu_hanh_chinh = bo_toi_uu_hanh_chinh
         self._embedder: Any = None
@@ -134,6 +137,8 @@ class RAGPipeline:
                 duong_dan=db_target,
                 kich_thuoc=kich_thuoc_vector,
                 khoang_cach="cosine",
+                tenant_id=self.tenant_id,
+                encryption_key=vaidb_encryption_key,
             )
         elif backend == "memory":
             self.csdl_vector = CSDLVector(

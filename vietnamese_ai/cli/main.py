@@ -2624,23 +2624,40 @@ def cmd_export_dpo(args: Any) -> Any:
 
 def cmd_eval_gate(args: Any) -> Any:
     """Chạy Cổng Kiểm Định tự động (`vai eval-gate`)."""
+    import contextlib
     import json
+    import logging
+    import sys
 
     from vietnamese_ai.fine_tuning.eval_gate import BO_TAN_CONG_MO_RONG, CongKiemDinhMoHinh
     from vietnamese_ai.solutions.phap_ly import TroLyPhapLy
 
-    tro_ly = TroLyPhapLy(nap_kho_mo=True, dung_onnx_semantic=True)
-    ban_goc = TroLyPhapLy(nap_kho_mo=True, dung_onnx_semantic=False) if getattr(args, "compare_baseline", False) else None
-    bo_atk = BO_TAN_CONG_MO_RONG if getattr(args, "extended_attacks", False) else None
-    gate = CongKiemDinhMoHinh(bo_tan_cong=bo_atk)
-    kq = gate.so_sanh_va_quyet_dinh(
-        ung_vien=tro_ly,
-        ban_goc=ban_goc,
-        gioi_han_mau=int(getattr(args, "limit", 8)),
-        nguong_dat=float(getattr(args, "min_score", 0.55)),
-    )
+    as_json = bool(getattr(args, "json", False))
+    prev_disable = logging.root.manager.disable
+    if as_json:
+        logging.disable(logging.CRITICAL)
+    ctx = contextlib.redirect_stdout(sys.stderr) if as_json else contextlib.nullcontext()
+    try:
+        with ctx:
+            tro_ly = TroLyPhapLy(nap_kho_mo=True, dung_onnx_semantic=True)
+            ban_goc = (
+                TroLyPhapLy(nap_kho_mo=True, dung_onnx_semantic=False)
+                if getattr(args, "compare_baseline", False)
+                else None
+            )
+            bo_atk = BO_TAN_CONG_MO_RONG if getattr(args, "extended_attacks", False) else None
+            gate = CongKiemDinhMoHinh(bo_tan_cong=bo_atk)
+            kq = gate.so_sanh_va_quyet_dinh(
+                ung_vien=tro_ly,
+                ban_goc=ban_goc,
+                gioi_han_mau=int(getattr(args, "limit", 8)),
+                nguong_dat=float(getattr(args, "min_score", 0.55)),
+            )
+    finally:
+        if as_json:
+            logging.disable(prev_disable)
     out = kq.to_dict()
-    if getattr(args, "json", False):
+    if as_json:
         print(json.dumps(out, ensure_ascii=False, indent=2))
         return out
     print(f"=== CỔNG KIỂM ĐỊNH EVAL GATE [{out['quyet_dinh']}] ===")

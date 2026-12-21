@@ -9,12 +9,12 @@ from __future__ import annotations
 import ast
 import logging
 import re
-from typing import Iterable, Optional, Set
+from typing import Any, Iterable, Optional, Set
 
 logger = logging.getLogger("V-Sandbox")
 
 _RE_FORMAT_ESCAPE = re.compile(
-    r"\{[^}]*(?:__|\b(?:gi_frame|gi_code|cr_frame|ag_frame|f_back|f_globals|f_locals|f_builtins|f_code|tb_frame|tb_next|func_globals|func_code)\b)"
+    r"\{[^}]*(?:(?:\._|__|\b(?:gi_frame|gi_code|cr_frame|ag_frame|f_back|f_globals|f_locals|f_builtins|f_code|tb_frame|tb_next|func_globals|func_code|modules|builtins|sys|os)\b))"
 )
 
 
@@ -107,6 +107,21 @@ class ASTKhachViengTham(ast.NodeVisitor):
         "tb_next",
         "func_globals",
         "func_code",
+        "modules",
+        "builtins",
+        "sys",
+        "os",
+        "posix",
+        "nt",
+        "system",
+        "popen",
+        "spawn",
+        "execv",
+        "execve",
+        "fork",
+        "environ",
+        "subclasses",
+        "mro",
     }
 
     def __init__(
@@ -124,18 +139,35 @@ class ASTKhachViengTham(ast.NodeVisitor):
     def visit_Import(self, node: ast.Import) -> None:
         """Bắt lỗi khi dùng lệnh import trực tiếp."""
         for alias in node.names:
-            tu_khoa = alias.name.split(".")[0]
-            if tu_khoa in self._module_cam:
+            parts = alias.name.split(".")
+            tu_khoa = parts[0]
+            if tu_khoa in self._module_cam or any(p.startswith("_") for p in parts):
                 raise LoiAnNinh(f"Không được phép import module '{alias.name}'")
         self.generic_visit(node)
 
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
         """Bắt lỗi khi dùng lệnh from ... import."""
+        if getattr(node, "level", 0) > 0:
+            raise LoiAnNinh("Không được phép dùng relative import trong Sandbox.")
+        if node.module == "__future__":
+            # Chỉ cho phép chỉ thị biên dịch an toàn `from __future__ import annotations` (PEP 563)
+            if not node.names or any(alias.name != "annotations" for alias in node.names):
+                raise LoiAnNinh("Không được phép import đối tượng khác ngoài 'annotations' từ '__future__'")
+            self.generic_visit(node)
+            return
         if node.module:
-            tu_khoa = node.module.split(".")[0]
-            if tu_khoa in self._module_cam:
+            parts = node.module.split(".")
+            tu_khoa = parts[0]
+            if tu_khoa in self._module_cam or any(p.startswith("_") for p in parts):
                 raise LoiAnNinh(f"Không được phép import từ module '{node.module}'")
+        for alias in node.names:
+            if alias.name == "*" or alias.name.startswith("_") or alias.name in self._module_cam or alias.name in self._ham_cam:
+                raise LoiAnNinh(f"Không được phép import đối tượng '{alias.name}' từ '{node.module}'")
         self.generic_visit(node)
+
+    def visit_MatchClass(self, node: Any) -> None:
+        """Chặn pattern matching kiểu `case cls(attr=...)` tránh trích xuất thuộc tính nội bộ Python."""
+        raise LoiAnNinh("Không được phép dùng MatchClass pattern matching trong Sandbox.")
 
     def visit_Name(self, node: ast.Name) -> None:
         """Chặn mọi tham chiếu gián tiếp tới hàm dựng sẵn nguy hiểm (ví dụ `f = open`)."""
@@ -154,12 +186,10 @@ class ASTKhachViengTham(ast.NodeVisitor):
                 )
 
         if isinstance(node.func, ast.Attribute):
-            if (
-                node.func.attr.startswith("__")
-                and node.func.attr.endswith("__")
-                and node.func.attr != "__init__"
-            ):
-                raise LoiAnNinh(f"Cấm truy cập thuộc tính dunder: '{node.func.attr}'")
+            # Kiểm tra biểu thức gốc trước (theo thứ tự thực thi của Python, ví dụ __import__('os').system)
+            self.visit(node.func.value)
+            if node.func.attr.startswith("_") and node.func.attr != "__init__":
+                raise LoiAnNinh(f"Cấm truy cập thuộc tính nội bộ/private: '{node.func.attr}'")
             if node.func.attr in self.THUOC_TINH_CAM:
                 raise LoiAnNinh(f"Cấm truy cập thuộc tính nội bộ nguy hiểm: '{node.func.attr}'")
             if node.func.attr in ("format", "format_map"):
@@ -174,12 +204,12 @@ class ASTKhachViengTham(ast.NodeVisitor):
         self.generic_visit(node)
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
-        """Chặn truy cập vào các dunder và frame/generator attributes để leo thang đặc quyền."""
-        if node.attr.startswith("__") and node.attr.endswith("__") and node.attr != "__init__":
-            raise LoiAnNinh(f"Cấm truy cập thuộc tính hệ thống: '{node.attr}'")
+        """Chặn truy cập vào mọi thuộc tính private (`_...`), dunder và frame/generator attributes."""
+        self.visit(node.value)
+        if node.attr.startswith("_") and node.attr != "__init__":
+            raise LoiAnNinh(f"Cấm truy cập thuộc tính hệ thống/private: '{node.attr}'")
         if node.attr in self.THUOC_TINH_CAM:
             raise LoiAnNinh(f"Cấm truy cập thuộc tính nội bộ nguy hiểm: '{node.attr}'")
-        self.generic_visit(node)
 
 
 class PhanTichAST:

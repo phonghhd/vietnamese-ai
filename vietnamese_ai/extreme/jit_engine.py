@@ -3,6 +3,7 @@
 import ctypes
 import logging
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -11,6 +12,7 @@ from typing import Any, Callable, Dict, List, Optional
 from vietnamese_ai.utils.feature_status import TrangThaiTinhNang, gan_nhan_tinh_nang
 
 logger = logging.getLogger("EvoJITCompiler")
+_SAFE_JIT_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
 
 
 @gan_nhan_tinh_nang(
@@ -35,12 +37,24 @@ class EvoJITCompiler:
 
     def __init__(self, use_openmp: bool = False):
         self.use_openmp = use_openmp
-        self.temp_dir = tempfile.gettempdir()
+        # P0 (CWE-377): Use a private 0700 temporary directory instead of shared world-writable /tmp/{name}.so
+        self.temp_dir = tempfile.mkdtemp(prefix="vai_jit_")
+        try:
+            os.chmod(self.temp_dir, 0o700)
+        except OSError:
+            pass
         self.loaded_libs: Dict[str, ctypes.CDLL] = {}
 
+    @staticmethod
+    def _validate_name(name: str) -> str:
+        if not isinstance(name, str) or not _SAFE_JIT_NAME_RE.fullmatch(name):
+            raise ValueError(f"Tên module JIT không hợp lệ (chỉ cho phép [A-Za-z0-9_]): {name!r}")
+        return name
+
     def _write_cpp(self, name: str, code: str) -> str:
-        """Lưu mã nguồn C++ vào ổ cứng."""
-        file_path = os.path.join(self.temp_dir, f"{name}.cpp")
+        """Lưu mã nguồn C++ vào thư mục riêng tư 0700."""
+        safe_name = self._validate_name(name)
+        file_path = os.path.join(self.temp_dir, f"{safe_name}.cpp")
         with open(file_path, "w", encoding="utf-8") as f:
             f.write(code)
         return file_path
@@ -75,15 +89,16 @@ class EvoJITCompiler:
         """
         Toàn bộ luồng JIT: Sinh mã -> Compile -> Load Ctypes.
         """
-        if name in self.loaded_libs:
+        safe_name = self._validate_name(name)
+        if safe_name in self.loaded_libs:
             # Đã biên dịch trước đó, tải trực tiếp hàm ra
-            func = getattr(self.loaded_libs[name], func_name)
+            func = getattr(self.loaded_libs[safe_name], func_name)
             func.argtypes = arg_types
             func.restype = restype
             return func
 
-        cpp_path = self._write_cpp(name, code)
-        so_path = os.path.join(self.temp_dir, f"{name}.so")
+        cpp_path = self._write_cpp(safe_name, code)
+        so_path = os.path.join(self.temp_dir, f"{safe_name}.so")
 
         # Biên dịch
         if not self._compile(cpp_path, so_path):

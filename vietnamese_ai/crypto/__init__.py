@@ -28,6 +28,22 @@ _EXPORTS: Dict[str, Tuple[str, str]] = {
     "xac_thuc_schnorr_rfc5114": ("vietnamese_ai.crypto.schnorr", "xac_thuc_schnorr_rfc5114"),
     "KiemToanMatMa": ("vietnamese_ai.crypto.audit", "KiemToanMatMa"),
     "CryptoAudit": ("vietnamese_ai.crypto.audit", "CryptoAudit"),
+    "PQC_HYBRID_SCHEME": ("vietnamese_ai.crypto.pqc", "PQC_HYBRID_SCHEME"),
+    "PQC_E2EE_ALG": ("vietnamese_ai.crypto.pqc", "PQC_E2EE_ALG"),
+    "THONG_SO_PQC_HYBRID": ("vietnamese_ai.crypto.pqc", "THONG_SO_PQC_HYBRID"),
+    "is_pqc_available": ("vietnamese_ai.crypto.pqc", "is_pqc_available"),
+    "derive_pqc_hybrid_signing_keypair": ("vietnamese_ai.crypto.pqc", "derive_pqc_hybrid_signing_keypair"),
+    "compute_pqc_hybrid_public_keys": ("vietnamese_ai.crypto.pqc", "compute_pqc_hybrid_public_keys"),
+    "sign_pqc_hybrid_envelope": ("vietnamese_ai.crypto.pqc", "sign_pqc_hybrid_envelope"),
+    "verify_pqc_hybrid_envelope": ("vietnamese_ai.crypto.pqc", "verify_pqc_hybrid_envelope"),
+    "HybridKemKeypair": ("vietnamese_ai.crypto.pqc", "HybridKemKeypair"),
+    "pqc_seal_bytes": ("vietnamese_ai.crypto.pqc", "pqc_seal_bytes"),
+    "pqc_open_bytes": ("vietnamese_ai.crypto.pqc", "pqc_open_bytes"),
+    "pqc_seal_json": ("vietnamese_ai.crypto.pqc", "pqc_seal_json"),
+    "ky_artifact_pqc_hybrid": ("vietnamese_ai.crypto.pqc", "ky_artifact_pqc_hybrid"),
+    "xac_thuc_artifact_pqc_hybrid": ("vietnamese_ai.crypto.pqc", "xac_thuc_artifact_pqc_hybrid"),
+    "ky_poi_pqc_hybrid": ("vietnamese_ai.crypto.pqc", "ky_poi_pqc_hybrid"),
+    "xac_thuc_poi_pqc_hybrid": ("vietnamese_ai.crypto.pqc", "xac_thuc_poi_pqc_hybrid"),
 }
 
 __all__: List[str] = list(_EXPORTS.keys())

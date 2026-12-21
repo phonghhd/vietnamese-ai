@@ -180,6 +180,55 @@ class KiemToanMatMa:
             },
         }
 
+    @staticmethod
+    def kiem_tra_pqc_hybrid() -> Dict[str, Any]:
+        """Kiểm toán lớp mật mã hậu lượng tử lai NIST FIPS 203 (ML-KEM-768) & FIPS 204 (ML-DSA-65)."""
+        from vietnamese_ai.crypto.pqc import (
+            HybridKemKeypair,
+            compute_pqc_hybrid_public_keys,
+            is_pqc_available,
+            pqc_seal_json,
+            sign_pqc_hybrid_envelope,
+            verify_pqc_hybrid_envelope,
+        )
+
+        if not is_pqc_available():
+            return {
+                "hang_muc": "pqc_hybrid_fips203_fips204",
+                "dat": False,
+                "chi_tiet": {"san_sang": False, "ly_do": "Cần cryptography>=46.0.0 với OpenSSL 3.5+"},
+            }
+
+        secret = "evonet-pqc-self-audit-secret"
+        pubs = compute_pqc_hybrid_public_keys(secret)
+        env = sign_pqc_hybrid_envelope(secret, {"audit": "ok", "ver": 4}, envelope_type="poi")
+        ok_valid, _ = verify_pqc_hybrid_envelope(env, pubs["ed25519_pub"], pubs["mldsa65_pub"], "poi")
+        ok_cross_domain, _ = verify_pqc_hybrid_envelope(env, pubs["ed25519_pub"], pubs["mldsa65_pub"], "license")
+
+        kem = HybridKemKeypair.generate()
+        pub_kem = kem.public_bundle()
+        sealed = pqc_seal_json(
+            {"nd13": "Dữ liệu mật tiếng Việt"},
+            pub_kem["x25519_pub_b64"],
+            pub_kem["mlkem768_pub_b64"],
+            key_id=pub_kem["key_id"],
+            aad="audit-aad",
+        )
+        opened = kem.open_json(sealed, expected_aad="audit-aad")
+        kem_ok = opened == {"nd13": "Dữ liệu mật tiếng Việt"}
+
+        dat = ok_valid and (not ok_cross_domain) and kem_ok
+        return {
+            "hang_muc": "pqc_hybrid_fips203_fips204",
+            "dat": dat,
+            "chi_tiet": {
+                "san_sang": True,
+                "chu_ky_lai_ed25519_mldsa65_hop_le": ok_valid,
+                "chan_phat_lai_cheo_mien": not ok_cross_domain,
+                "trao_doi_khoa_lai_x25519_mlkem768_aes256gcm": kem_ok,
+            },
+        }
+
     @classmethod
     def chay_kiem_toan_tu_dong(cls) -> Dict[str, Any]:
         """Chạy toàn bộ bộ tự kiểm toán mật mã và xuất báo cáo chuẩn bị cho bên kiểm toán thứ ba."""
@@ -189,9 +238,20 @@ class KiemToanMatMa:
             cls.kiem_tra_chong_gia_mao_fiat_shamir(),
             cls.kiem_tra_tach_mien_merkle(),
         ]
+        pqc_available = False
+        try:
+            from vietnamese_ai.crypto.pqc import is_pqc_available
+
+            pqc_available = bool(is_pqc_available())
+            if pqc_available:
+                cac_kiem_tra.append(cls.kiem_tra_pqc_hybrid())
+        except Exception:
+            pqc_available = False
         tat_ca_dat = all(item["dat"] for item in cac_kiem_tra)
         return {
             "tong_quan_dat": tat_ca_dat,
+            "pqc_available": pqc_available,
+            "pqc_warning": None if pqc_available else "PQC Hybrid (NIST FIPS 203/204) chưa khả dụng (cần cryptography>=46.0.0).",
             "chuan_mat_ma": THONG_SO_NHOM_SCHNORR["chuan"],
             "so_hang_muc_dat": sum(1 for item in cac_kiem_tra if item["dat"]),
             "tong_hang_muc": len(cac_kiem_tra),

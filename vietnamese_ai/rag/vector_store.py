@@ -472,14 +472,15 @@ class CSDLVector:
 
     @classmethod
     def tai(cls, duong_dan: str, use_mmap: bool = True) -> "CSDLVector":
-        """Tải CSDL vector từ file. Hỗ trợ Zero-Copy RAM v27.0.1."""
+        """Tải CSDL vector từ file an toàn qua RestrictedUnpickler + kiểm tra path traversal của tệp .npy."""
+        from vietnamese_ai.utils.io_utils import tai_an_toan
+
         try:
-            with open(duong_dan, "rb") as f:
-                data = pickle.load(f)
+            data = tai_an_toan(duong_dan, cho_phep_mo_hinh=False)
         except FileNotFoundError:
             raise FileNotFoundError(f"Không tìm thấy file: {duong_dan}")
         except pickle.UnpicklingError as e:
-            raise pickle.UnpicklingError(f"Lỗi đọc file pickle: {e}")
+            raise pickle.UnpicklingError(f"Lỗi đọc file pickle an toàn: {e}")
 
         csdl = cls(
             kich_thuoc=data["kich_thuoc"],
@@ -490,12 +491,23 @@ class CSDLVector:
         csdl._id_to_idx = {ma: i for i, ma in enumerate(csdl._ids)}
 
         if data.get("npy_file"):
-            npy_path = Path(duong_dan).parent / data["npy_file"]
+            raw_npy_name = str(data["npy_file"])
+            if (
+                "/" in raw_npy_name
+                or "\\" in raw_npy_name
+                or ".." in raw_npy_name
+                or Path(raw_npy_name).name != raw_npy_name
+            ):
+                raise ValueError(f"Tên tệp npy_file không hợp lệ (chặn path traversal): {raw_npy_name!r}")
+            parent_dir = Path(duong_dan).resolve().parent
+            npy_path = (parent_dir / raw_npy_name).resolve()
+            if npy_path.parent != parent_dir:
+                raise ValueError("Đường dẫn tệp npy_file vượt ra ngoài thư mục CSDL vector.")
             if use_mmap:
                 # Trỏ thẳng memory-map vào ổ cứng, RAM = 0MB
-                csdl._vectors = np.load(npy_path, mmap_mode='r')
+                csdl._vectors = np.load(npy_path, mmap_mode='r', allow_pickle=False)
             else:
-                csdl._vectors = np.load(npy_path)
+                csdl._vectors = np.load(npy_path, allow_pickle=False)
         elif isinstance(data.get("vectors"), np.ndarray):
             # Tương thích ngược
             csdl._vectors = data["vectors"]

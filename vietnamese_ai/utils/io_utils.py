@@ -49,18 +49,66 @@ class RestrictedUnpickler(pickle.Unpickler):
         "input",
     }
 
-    ALLOWED_PREFIXES = (
-        "vietnamese_ai.",
-        "numpy.",
-        "sklearn.",
-        "scipy.",
-        "torch.",
-        "transformers.",
-        "xgboost.",
-        "lightgbm.",
-        "collections.",
-        "pathlib.",
+    # Strict allowlist of safe ML/data namespaces (excludes sandbox/extreme/agents/api/cli/testing/f2py RCE gadgets!)
+    BLOCKED_SUBMODULE_PREFIXES = (
+        "vietnamese_ai.sandbox",
+        "vietnamese_ai.extreme",
+        "vietnamese_ai.agents",
+        "vietnamese_ai.api",
+        "vietnamese_ai.cli",
+        "vietnamese_ai.edge",
+        "vietnamese_ai.utils.io_utils",
+        "numpy.f2py",
+        "numpy.testing",
+        "numpy.distutils",
+        "scipy.io",
+        "torch.serialization",
+        "torch.hub",
+        "torch.utils.cpp_extension",
+        "sklearn.utils._testing",
     )
+
+    ALLOWED_MODEL_MODULE_PREFIXES = (
+        "vietnamese_ai.models.",
+        "vietnamese_ai.core.",
+        "vietnamese_ai.nlp.",
+        "vietnamese_ai.rag.",
+        "vietnamese_ai.transformer.",
+        "vietnamese_ai.neural.",
+        "vietnamese_ai.preprocessing.",
+        "numpy._core.",
+        "numpy.core.",
+        "sklearn.",
+        "scipy.sparse.",
+        "torch._utils",
+        "torch.nn.",
+    )
+
+    ALLOWED_RECONSTRUCTORS = {
+        ("logging", "getLogger"),
+        ("numpy._core.multiarray", "_reconstruct"),
+        ("numpy._core.multiarray", "scalar"),
+        ("numpy._core.numeric", "_frombuffer"),
+        ("numpy.core.multiarray", "_reconstruct"),
+        ("numpy.core.multiarray", "scalar"),
+        ("numpy.core.numeric", "_frombuffer"),
+        ("numpy", "_frombuffer"),
+        ("torch._utils", "_rebuild_tensor_v2"),
+        ("torch._utils", "_rebuild_parameter"),
+    }
+
+    ALLOWED_MODEL_CLASSES = {
+        ("vietnamese_ai.utils.logger", "Logger"),
+        ("vietnamese_ai.fine_tuning.lora", "LoRALayer"),
+        ("vietnamese_ai.fine_tuning.lora", "LoRAAdapter"),
+        ("vietnamese_ai.fine_tuning.lora", "QLoRAAdapter"),
+        ("vietnamese_ai.fine_tuning.lora", "DoRALayer"),
+        ("vietnamese_ai.utils.lazy_loader", "_LogisticNumPy"),
+        ("vietnamese_ai.utils.lazy_loader", "_KNNPhanLoaiNumPy"),
+        ("vietnamese_ai.utils.lazy_loader", "_NaiveBayesNumPy"),
+        ("vietnamese_ai.utils.lazy_loader", "_TuyenTinhNumPy"),
+        ("vietnamese_ai.utils.lazy_loader", "_KMeansNumPy"),
+    }
 
     ALLOWED_CLASSES = {
         ("builtins", "dict"),
@@ -96,7 +144,6 @@ class RestrictedUnpickler(pickle.Unpickler):
         ("numpy", "matrix"),
         ("_codecs", "encode"),
         ("copyreg", "_reconstruct"),
-        ("logging", "getLogger"),
     }
 
     def __init__(
@@ -115,12 +162,23 @@ class RestrictedUnpickler(pickle.Unpickler):
             raise pickle.UnpicklingError(
                 f"Bảo mật: Đã chặn hành vi deserialize nguy hiểm '{module}.{name}'."
             )
-        if (module, name) in self.ALLOWED_CLASSES:
+        if any(module == bp or module.startswith(bp + ".") for bp in self.BLOCKED_SUBMODULE_PREFIXES):
+            raise pickle.UnpicklingError(
+                f"Bảo mật: Đã chặn namespace bị cấm trong pickle '{module}.{name}'."
+            )
+        if (module, name) in self.ALLOWED_CLASSES or (module, name) in self.ALLOWED_RECONSTRUCTORS:
             return super().find_class(module, name)
         if self.cho_phep_mo_hinh and (
-            module == "vietnamese_ai" or module.startswith(self.ALLOWED_PREFIXES)
+            (module, name) in self.ALLOWED_MODEL_CLASSES
+            or any(module == pref.rstrip(".") or module.startswith(pref) for pref in self.ALLOWED_MODEL_MODULE_PREFIXES)
         ):
-            return super().find_class(module, name)
+            obj = super().find_class(module, name)
+            # Only allow class types (never arbitrary helper functions/executors!)
+            if isinstance(obj, type):
+                return obj
+            raise pickle.UnpicklingError(
+                f"Bảo mật: Chỉ cho phép class trong namespace mô hình, từ chối đối tượng callable '{module}.{name}'."
+            )
         if self.cho_phep_lop_da_ky:
             from vietnamese_ai.core.pipeline import Pipeline
             from vietnamese_ai.models.base import BaseModel
@@ -130,7 +188,7 @@ class RestrictedUnpickler(pickle.Unpickler):
                 return obj
         raise pickle.UnpicklingError(
             f"Không cho phép deserialize: {module}.{name}. "
-            "Sử dụng pickle.load() trực tiếp nếu bạn tin cậy nguồn file."
+            "Chỉ cho phép các kiểu dữ liệu & lớp mô hình trong danh sách trắng an toàn."
         )
 
 
@@ -251,12 +309,17 @@ class LuuTai:
             LuuTai.ky_file(str(duong_dan_path))
 
     @staticmethod
-    def tai_mo_hinh(duong_dan: str, cho_phep_pickle_tho: bool = False) -> Any:
-        """Tải mô hình từ file pickle kèm kiểm tra `.sig` và `RestrictedUnpickler` mặc định."""
+    def tai_mo_hinh(
+        duong_dan: str,
+        cho_phep_pickle_tho: bool = False,
+        yeu_cau_chu_ky: bool = False,
+    ) -> Any:
+        """Tải mô hình từ file pickle kèm kiểm tra `.sig` fail-closed và `RestrictedUnpickler` mặc định."""
         p = Path(duong_dan)
         if not p.exists():
             raise FileNotFoundError(f"Không tìm thấy file: {duong_dan}")
         sig_path = p.with_suffix(p.suffix + ".sig")
+        strict_sig = yeu_cau_chu_ky or os.environ.get("VAI_STRICT_MODEL_SIGNING") == "1"
         da_ky_hop_le = False
         if sig_path.exists():
             if not LuuTai.xac_thuc_file(str(p)):
@@ -264,9 +327,13 @@ class LuuTai:
                     f"CẢNH BÁO BẢO MẬT: Chữ ký toàn vẹn HMAC-SHA256 của '{duong_dan}' không hợp lệ!"
                 )
             da_ky_hop_le = True
+        elif strict_sig or cho_phep_pickle_tho:
+            raise ValueError(
+                f"CẢNH BÁO BẢO MẬT: Thiếu tệp chữ ký '.sig' cho '{duong_dan}' (chặn tấn công gỡ bỏ chữ ký)."
+            )
         if cho_phep_pickle_tho:
             warnings.warn(
-                "Đang tải mô hình từ pickle thô. Chỉ tải file từ nguồn tin cậy.",
+                "Đang tải mô hình từ pickle thô đã xác thực chữ ký HMAC-SHA256.",
                 stacklevel=2,
             )
             try:

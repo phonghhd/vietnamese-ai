@@ -93,11 +93,34 @@ def _safe_sandbox_import(
     fromlist: Tuple[str, ...] = (),
     level: int = 0,
 ) -> Any:
-    """Chỉ cho phép nhập các module chuẩn toán học/xử lý chuỗi thuần túy trong danh sách trắng."""
-    root = name.split(".")[0]
-    if root not in _ALLOWED_SANDBOX_MODULES:
+    """Chỉ cho phép nhập các module chuẩn toán học/xử lý chuỗi thuần túy, bọc proxy lọc bỏ mọi module bắc cầu (`_sys`, `sys`, `os`, ...)."""
+    import types
+
+    if level != 0:
+        raise ImportError("Không cho phép relative import trong Sandbox.")
+    parts = str(name or "").split(".")
+    root = parts[0]
+    if root not in _ALLOWED_SANDBOX_MODULES or any(p.startswith("_") for p in parts):
         raise ImportError(f"Module không được phép trong Sandbox: '{name}'")
-    return __import__(name, globals_, locals_, fromlist, level)
+    mod = __import__(name, globals_, locals_, fromlist, 0)
+    # Bọc SimpleNamespace chỉ lộ thuộc tính công khai không phải module (chặn collections._sys / re.sys / functools.sys)
+    safe_attrs = {}
+    for attr_name in dir(mod):
+        if attr_name.startswith("_"):
+            continue
+        try:
+            val = getattr(mod, attr_name)
+        except Exception:
+            continue
+        if isinstance(val, types.ModuleType):
+            continue
+        safe_attrs[attr_name] = val
+    proxy = types.SimpleNamespace(**safe_attrs)
+    if fromlist:
+        for sym in fromlist:
+            if sym == "*" or sym.startswith("_") or not hasattr(proxy, sym):
+                raise ImportError(f"Không được phép import '{sym}' từ '{name}' trong Sandbox.")
+    return proxy
 
 
 def _tien_trinh_thuc_thi(
@@ -167,14 +190,15 @@ def _tien_trinh_thuc_thi(
                 if isinstance(v, (int, float, str, bool, list, dict, set, tuple)):
                     ket_qua[k] = v
 
-        ket_qua_queue.put(("THANH_CONG", ket_qua, buf_stdout.getvalue()))
+        stdout_val = buf_stdout.getvalue()[:65536]
+        ket_qua_queue.put(("THANH_CONG", ket_qua, stdout_val))
 
     except MemoryError:
         ket_qua_queue.put(
-            ("LOI", f"Vượt giới hạn bộ nhớ Sandbox ({gioi_han_ram_mb} MB)", buf_stdout.getvalue())
+            ("LOI", f"Vượt giới hạn bộ nhớ Sandbox ({gioi_han_ram_mb} MB)", buf_stdout.getvalue()[:65536])
         )
     except Exception as e:
-        ket_qua_queue.put(("LOI", str(e), buf_stdout.getvalue()))
+        ket_qua_queue.put(("LOI", str(e), buf_stdout.getvalue()[:65536]))
 
 
 @gan_nhan_tinh_nang(
@@ -245,10 +269,18 @@ class ThucThiDocLap:
         )
         cmd = [
             "bwrap",
-            "--unshare-net",
+            "--unshare-all",
+            "--clearenv",
+            "--setenv",
+            "PATH",
+            "/usr/bin:/bin",
             "--ro-bind",
             "/",
             "/",
+            "--tmpfs",
+            "/home",
+            "--tmpfs",
+            "/root",
             "--dev",
             "/dev",
             "--proc",
@@ -319,23 +351,38 @@ class ThucThiDocLap:
         tien_trinh.daemon = True
 
         tien_trinh.start()
-        tien_trinh.join(timeout=self.timeout_giay)
 
+        # Drain queue BEFORE join() to avoid pipe-buffer (>64KB) deadlock between child put() and parent join()
+        item: Optional[Tuple[str, Any, str]] = None
+        try:
+            item = hang_doi.get(timeout=self.timeout_giay)
+        except queue.Empty:
+            item = None
+
+        tien_trinh.join(timeout=1.0)
         if tien_trinh.is_alive():
             logger.error(f"[Sandbox] Đã tiêu diệt Process (Vượt quá {self.timeout_giay}s)")
             tien_trinh.terminate()
-            tien_trinh.join()
+            tien_trinh.join(timeout=2.0)
+            if tien_trinh.is_alive() and hasattr(tien_trinh, "kill"):
+                tien_trinh.kill()
+                tien_trinh.join(timeout=1.0)
             return False, "Lỗi Timeout: Mã chạy quá thời gian cho phép hoặc dính vòng lặp vô tận.", ""
 
-        try:
-            trang_thai, du_lieu, stdout_text = hang_doi.get_nowait()
+        if item is None:
+            try:
+                item = hang_doi.get_nowait()
+            except queue.Empty:
+                item = None
+
+        if item is not None:
+            trang_thai, du_lieu, stdout_text = item
             if trang_thai == "THANH_CONG":
                 return True, du_lieu, stdout_text
             return False, f"Lỗi Thực Thi: {du_lieu}", stdout_text
-        except queue.Empty:
-            if tien_trinh.exitcode != 0:
-                return False, f"Tiến trình bị lỗi (Mã thoát: {tien_trinh.exitcode})", ""
-            return False, "Không nhận được kết quả (Tiến trình bị ngắt đột ngột).", ""
+        if tien_trinh.exitcode != 0:
+            return False, f"Tiến trình bị lỗi (Mã thoát: {tien_trinh.exitcode})", ""
+        return False, "Không nhận được kết quả (Tiến trình bị ngắt đột ngột).", ""
 
     def chay(self, ma_nguon: str) -> Tuple[bool, Any]:
         """
