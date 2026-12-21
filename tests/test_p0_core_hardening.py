@@ -6,6 +6,7 @@ import inspect
 import os
 import pickle
 import stat
+import sys
 from pathlib import Path
 
 import pytest
@@ -34,9 +35,10 @@ def test_sandbox_blocks_single_underscore_and_stdlib_transitive_escape() -> None
         "import collections\nm = collections._sys.modules\nx = len(m)",
         "from collections import _sys\nx = _sys",
         "import re\ns = re.sys",
-        "def f(x):\n    match x:\n        case object(__class__=c):\n            return c",
         "s = '{0._sys}'.format(1)",
     ]
+    if sys.version_info >= (3, 10):
+        escape_payloads.append("def f(x):\n    match x:\n        case object(__class__=c):\n            return c")
     for payload in escape_payloads:
         with pytest.raises(LoiAnNinh):
             PhanTichAST.kiem_tra(payload)

@@ -354,19 +354,34 @@ class ThucThiDocLap:
 
         # Drain queue BEFORE join() to avoid pipe-buffer (>64KB) deadlock between child put() and parent join()
         item: Optional[Tuple[str, Any, str]] = None
+        timed_out = False
         try:
             item = hang_doi.get(timeout=self.timeout_giay)
         except queue.Empty:
+            timed_out = True
             item = None
 
-        tien_trinh.join(timeout=1.0)
+        if timed_out and tien_trinh.is_alive():
+            logger.error(f"[Sandbox] Đã tiêu diệt Process (Vượt quá {self.timeout_giay}s)")
+            tien_trinh.terminate()
+            tien_trinh.join(timeout=0.3)
+            if tien_trinh.is_alive() and hasattr(tien_trinh, "kill"):
+                tien_trinh.kill()
+                tien_trinh.join(timeout=0.5)
+            hang_doi.close()
+            hang_doi.cancel_join_thread()
+            return False, "Lỗi Timeout: Mã chạy quá thời gian cho phép hoặc dính vòng lặp vô tận.", ""
+
+        tien_trinh.join(timeout=0.5)
         if tien_trinh.is_alive():
             logger.error(f"[Sandbox] Đã tiêu diệt Process (Vượt quá {self.timeout_giay}s)")
             tien_trinh.terminate()
-            tien_trinh.join(timeout=2.0)
+            tien_trinh.join(timeout=0.3)
             if tien_trinh.is_alive() and hasattr(tien_trinh, "kill"):
                 tien_trinh.kill()
-                tien_trinh.join(timeout=1.0)
+                tien_trinh.join(timeout=0.5)
+            hang_doi.close()
+            hang_doi.cancel_join_thread()
             return False, "Lỗi Timeout: Mã chạy quá thời gian cho phép hoặc dính vòng lặp vô tận.", ""
 
         if item is None:
@@ -374,6 +389,8 @@ class ThucThiDocLap:
                 item = hang_doi.get_nowait()
             except queue.Empty:
                 item = None
+        hang_doi.close()
+        hang_doi.cancel_join_thread()
 
         if item is not None:
             trang_thai, du_lieu, stdout_text = item
