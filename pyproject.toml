@@ -59,6 +59,10 @@ vision = [
     "pillow>=9.0.0",
     "pytesseract>=0.3.10",
 ]
+vision-onnx = [
+    "onnxruntime>=1.16.0",
+    "pillow>=9.0.0",
+]
 torch = ["torch>=2.0.0"]
 transformers = [
     "transformers>=4.30.0",

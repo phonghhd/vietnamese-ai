@@ -303,6 +303,88 @@ class TrichXuatVanBanAnh:
             "nguon_ocr": nguon_ocr,
         }
 
+    def phan_tich_tai_lieu_thong_minh(
+        self,
+        anh: Union[str, Path, np.ndarray, Any],
+        *,
+        tu_xoay_thang: bool = True,
+        che_pii_anh: bool = False,
+        duong_dan_layout_onnx: Optional[Union[str, Path]] = None,
+        tra_ve_anh_da_che: bool = False,
+    ) -> Dict[str, Any]:
+        """Phân tích tài liệu scan tiếng Việt toàn diện: CDR + tự xoay thẳng (deskew) + bố cục BFS/YOLO + OCR + Che PII NĐ 13."""
+        from vietnamese_ai.vision.detectors import BoPhatHienVatTheONNX, ChePIIHinhAnh
+        from vietnamese_ai.vision.image_ops import (
+            tim_bo_cuc_tai_lieu_bfs,
+            uoc_luong_goc_nghieng_va_xoay_thang,
+        )
+
+        # Nạp ảnh RGB an toàn qua CDR (nếu bật bảo vệ)
+        if self.bat_bao_ve_anh:
+            from vietnamese_ai.security.data_defense import KhienBaoVeHinhAnh
+
+            khien = KhienBaoVeHinhAnh()
+            arr_cdr, bc = khien.khu_doc_anh_cdr(anh)
+            tu_khoa_ma_doc = ("ZIP/JAR", "ELF", "PE/EXE", "Shell script", "JavaScript", "XXE", "Pickle")
+            for de_doa in bc.get("moi_de_doa", []):
+                if any(tk in de_doa for tk in tu_khoa_ma_doc):
+                    raise ValueError(f"Bảo mật OCR chặn tệp ảnh chứa mã độc ẩn: {de_doa}")
+            rgb_arr = np.asarray(arr_cdr)
+        elif isinstance(anh, (str, Path)):
+            from PIL import Image  # type: ignore
+
+            with Image.open(str(anh)) as im:
+                rgb_arr = np.asarray(im.convert("RGB"), dtype=np.uint8)
+        elif hasattr(anh, "convert"):
+            rgb_arr = np.asarray(anh.convert("RGB"), dtype=np.uint8)
+        else:
+            rgb_arr = np.asarray(anh)
+
+        if rgb_arr.ndim == 2:
+            rgb_arr = np.repeat(rgb_arr[..., None], 3, axis=-1)
+        elif rgb_arr.ndim == 3 and rgb_arr.shape[2] > 3:
+            rgb_arr = rgb_arr[..., :3]
+
+        goc_nghieng = 0.0
+        working = rgb_arr
+        if tu_xoay_thang and rgb_arr.shape[0] >= 32 and rgb_arr.shape[1] >= 32:
+            straight, goc_nghieng = uoc_luong_goc_nghieng_va_xoay_thang(rgb_arr)
+            working = np.clip(np.rint(straight), 0, 255).astype(np.uint8)
+
+        # Bố cục tài liệu: ưu tiên DocLayout-YOLO ONNX nếu có, kèm phân tách dấu đỏ / chữ ký xanh BFS
+        layout_bfs = tim_bo_cuc_tai_lieu_bfs(working)
+        layout_onnx_report: Optional[Dict[str, Any]] = None
+        if duong_dan_layout_onnx is not None:
+            obj_det = BoPhatHienVatTheONNX(duong_dan_onnx=duong_dan_layout_onnx)
+            layout_onnx_report = obj_det.phat_hien_kem_bao_cao(working)
+
+        # Đọc OCR (giữ metadata PNG nếu đầu vào là đường dẫn / PIL)
+        ocr_input = anh if isinstance(anh, (str, Path)) or hasattr(anh, "info") else working
+        kq_ocr = self.doc_van_ban(ocr_input)
+
+        bao_cao_pii: Optional[Dict[str, Any]] = None
+        anh_da_che: Optional[np.ndarray] = None
+        if che_pii_anh:
+            shield = ChePIIHinhAnh(che_mat=True, che_dau_do=True, che_chu_ky_xanh=True)
+            anh_da_che, bao_cao_pii = shield.che_anh(working)
+
+        ket_qua: Dict[str, Any] = {
+            **kq_ocr,
+            "goc_nghieng_do": float(goc_nghieng),
+            "bo_cuc_bfs": layout_bfs,
+            "bo_cuc_onnx": layout_onnx_report,
+            "co_dau_do": len(layout_bfs["red_stamps"]) > 0,
+            "co_chu_ky_xanh": len(layout_bfs["blue_signatures"]) > 0,
+            "so_bang": len(layout_bfs["table_regions"]),
+            "so_dong_bfs": len(layout_bfs["text_lines"]),
+            "bao_cao_pii_anh": bao_cao_pii,
+        }
+        if tra_ve_anh_da_che and anh_da_che is not None:
+            ket_qua["anh_da_che_pii"] = anh_da_che
+        return ket_qua
+
+    analyze_document_smart = phan_tich_tai_lieu_thong_minh
+
     def nap_vao_rag(
         self,
         anh: Union[str, Path, np.ndarray, Any],

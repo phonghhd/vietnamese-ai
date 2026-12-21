@@ -1,12 +1,125 @@
-"""Vision module - Thị giác máy tính, OCR và Mô hình Thị giác - Ngôn ngữ (VLM) tiếng Việt."""
+"""Vision module - Thị giác máy tính cạnh (BFS/DFS, CNN, YuNet/SCRFD/YOLO ONNX, Che PII Ảnh), OCR và VLM tiếng Việt."""
 
+from vietnamese_ai.utils.lazy_loader import tao_lazy_getattr
+from vietnamese_ai.vision.cnn import (
+    BatchNorm2D,
+    Conv2D,
+    GlobalAvgPool2D,
+    LopCNN,
+    LopTuyenTinh,
+    MangCNN,
+    MaxPool2D,
+    ONNXVisionRuntime,
+    ReLU,
+    TrinhChayONNXThiGiac,
+    VietnameseCNN,
+)
+from vietnamese_ai.vision.detectors import (
+    DOCLAYOUT_LABELS,
+    BoPhatHienKhuonMat,
+    BoPhatHienVatTheONNX,
+    ChePIIHinhAnh,
+    EdgeFaceDetector,
+    ONNXObjectAndLayoutDetector,
+    VisualPIIShield,
+    giai_ma_scrfd_outputs,
+    giai_ma_toa_do_letterbox,
+    giai_ma_yolo_outputs,
+    giai_ma_yunet_outputs,
+    nms_khung,
+    non_max_suppression,
+    resize_letterbox,
+)
 from vietnamese_ai.vision.image_classifier import PhanLoaiHinhAnh
+from vietnamese_ai.vision.image_ops import (
+    BoundingBox,
+    ConnectedComponentsBFS,
+    DocumentLayoutBFS,
+    FloodFillDFS,
+    KhungGioiHan,
+    chuyen_anh_xam,
+    duyet_do_thi_bfs,
+    duyet_do_thi_dfs,
+    gian_no_nhi_phan,
+    lam_mo_vung_anh,
+    loc_gaussian,
+    nhi_phan_otsu,
+    nhi_phan_thich_nghi,
+    phat_hien_bien_sobel,
+    tach_dau_do_va_chu_ky_xanh,
+    tich_chap_2d,
+    tim_bo_cuc_tai_lieu_bfs,
+    tim_thanh_phan_lien_thong_bfs,
+    to_loang_dfs,
+    uoc_luong_goc_nghieng_va_xoay_thang,
+    xoay_anh_song_tuyen,
+)
 from vietnamese_ai.vision.ocr import TrichXuatVanBanAnh
 from vietnamese_ai.vision.vlm import MoHinhThiGiacNgonNgu, VietnameseVLM
+
+_LAZY_MULTIMODAL = {
+    "KhoDaPhuongThucVAIDB": ("vietnamese_ai.rag.multimodal.vaidb_multimodal", "KhoDaPhuongThucVAIDB"),
+    "MultimodalVAIDBStore": ("vietnamese_ai.rag.multimodal.vaidb_multimodal", "MultimodalVAIDBStore"),
+    "nhung_mang_anh_512": ("vietnamese_ai.rag.multimodal.vaidb_multimodal", "nhung_mang_anh_512"),
+}
+__getattr__ = tao_lazy_getattr(__name__, _LAZY_MULTIMODAL, globals())
 
 __all__ = [
     "PhanLoaiHinhAnh",
     "TrichXuatVanBanAnh",
     "MoHinhThiGiacNgonNgu",
     "VietnameseVLM",
+    # Stage 1: Pure-NumPy Image Processing + BFS/DFS
+    "KhungGioiHan",
+    "BoundingBox",
+    "chuyen_anh_xam",
+    "tich_chap_2d",
+    "loc_gaussian",
+    "phat_hien_bien_sobel",
+    "nhi_phan_otsu",
+    "nhi_phan_thich_nghi",
+    "gian_no_nhi_phan",
+    "tach_dau_do_va_chu_ky_xanh",
+    "xoay_anh_song_tuyen",
+    "uoc_luong_goc_nghieng_va_xoay_thang",
+    "lam_mo_vung_anh",
+    "tim_thanh_phan_lien_thong_bfs",
+    "to_loang_dfs",
+    "tim_bo_cuc_tai_lieu_bfs",
+    "duyet_do_thi_bfs",
+    "duyet_do_thi_dfs",
+    "ConnectedComponentsBFS",
+    "FloodFillDFS",
+    "DocumentLayoutBFS",
+    # Stage 1: Analytical-Backprop NumPy CNN + ONNX Vision Runtime
+    "LopCNN",
+    "Conv2D",
+    "BatchNorm2D",
+    "ReLU",
+    "MaxPool2D",
+    "GlobalAvgPool2D",
+    "LopTuyenTinh",
+    "MangCNN",
+    "VietnameseCNN",
+    "TrinhChayONNXThiGiac",
+    "ONNXVisionRuntime",
+    # Stage 2: Edge Face (YuNet/SCRFD/MTCNN), YOLO11/DocLayout ONNX & Visual PII Shield
+    "DOCLAYOUT_LABELS",
+    "nms_khung",
+    "non_max_suppression",
+    "resize_letterbox",
+    "giai_ma_toa_do_letterbox",
+    "giai_ma_yunet_outputs",
+    "giai_ma_scrfd_outputs",
+    "giai_ma_yolo_outputs",
+    "BoPhatHienKhuonMat",
+    "EdgeFaceDetector",
+    "BoPhatHienVatTheONNX",
+    "ONNXObjectAndLayoutDetector",
+    "ChePIIHinhAnh",
+    "VisualPIIShield",
+    # Stage 3: Persistent Multimodal .vaidb Store
+    "KhoDaPhuongThucVAIDB",
+    "MultimodalVAIDBStore",
+    "nhung_mang_anh_512",
 ]
