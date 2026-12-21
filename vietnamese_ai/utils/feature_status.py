@@ -35,6 +35,14 @@ BAN_DO_MODULAR: Dict[str, Dict[str, Any]] = {
         ],
     },
     "extensions": {
+        "vision_onnx": {
+            "module_goc": "vietnamese_ai.vision.detectors",
+            "namespace": "vietnamese_ai.vision.detectors",
+            "extra": "vision-onnx",
+            "trang_thai": TrangThaiTinhNang.EXTENSION,
+            "mo_ta": "Phát hiện khuôn mặt (YuNet/SCRFD ONNX + MTCNN kế thừa), vật thể/bố cục YOLO11/DocLayout-YOLO ONNX & Che PII Hình Ảnh (NĐ 13).",
+            "cong_cu_ngoai": ["onnxruntime>=1.16.0 (cho suy luận YuNet/SCRFD/YOLO ONNX sản xuất; có dự phòng Skin-BFS / Layout-BFS thuần NumPy)"],
+        },
         "vision": {
             "module_goc": "vietnamese_ai.vision",
             "namespace": "vietnamese_ai.extensions.vision",
@@ -275,6 +283,10 @@ def bao_cao_ranh_gioi_he_thong() -> Dict[str, Any]:
         {"ten": "Zero-GPU Edge GGUF Hub (`vai pull`) & 3-Tầng Runtime", "module": "vietnamese_ai.edge.model_hub / native_inference"},
         {"ten": "Remote GPU Burst Flywheel (Modal / SSH / Local) + Eval Gate", "module": "vietnamese_ai.fine_tuning.remote_gpu / eval_gate"},
         {"ten": "Tường Lửa AI, Ẩn PII, Phòng Thủ Dữ Liệu & Khử Độc Ảnh CDR", "module": "vietnamese_ai.security"},
+        {
+            "ten": "Thị Giác Máy Tính Cạnh Thuần NumPy (BFS/DFS, Bố Cục Tài Liệu, CNN Giải Tích & Multimodal .vaidb)",
+            "module": "vietnamese_ai.vision.image_ops / cnn / vietnamese_ai.rag.multimodal.vaidb_multimodal",
+        },
         {"ten": "Mật Mã Hậu Lượng Tử Lai FIPS 203/204 (`ML-KEM-768` + `ML-DSA-65`)", "module": "vietnamese_ai.crypto.pqc"},
         {"ten": "MCP Server Chuẩn `stdio` & `HTTP/SSE` Cho IDE", "module": "vietnamese_ai.agents.mcp_transport"},
         {"ten": "Bộ Kết Nối Kênh Zalo OA & Telegram Bot", "module": "vietnamese_ai.connectors"},
