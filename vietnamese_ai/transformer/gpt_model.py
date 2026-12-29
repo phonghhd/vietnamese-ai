@@ -426,6 +426,15 @@ class GPTModel:
             f"GPTModel: d_model={d_model}, so_dau={so_dau}, so_block={so_block}, vocab={so_tu_vung}"
         )
 
+    def __getstate__(self) -> dict:
+        state = self.__dict__.copy()
+        state.pop("logger", None)
+        return state
+
+    def __setstate__(self, state: dict) -> None:
+        self.__dict__.update(state)
+        self.logger = Logger("GPTModel")
+
     def gan_lora(
         self,
         rank: int = 8,

@@ -1,9 +1,32 @@
 import os
-from typing import Tuple
+from typing import Any, Optional, Tuple
 
 from vietnamese_ai.sandbox.ast_analyzer import ASTKhachViengTham, LoiAnNinh, PhanTichAST
 from vietnamese_ai.sandbox.executor import ThucThiDocLap
+from vietnamese_ai.security.agent_defense import McpToolChainGuard, McpToolGuardDecision
 from vietnamese_ai.utils.feature_status import TrangThaiTinhNang, gan_nhan_tinh_nang
+
+_DEFAULT_MCP_TOOL_CHAIN_GUARD = McpToolChainGuard()
+
+
+def kiem_tra_chuoi_cong_cu_mcp(
+    session_id: str,
+    tool_name: str,
+    arguments: Any = None,
+    *,
+    guard: Optional[McpToolChainGuard] = None,
+    connector_type: str = "",
+    target: str = "",
+) -> McpToolGuardDecision:
+    """Kiểm tra an toàn chuỗi gọi công cụ MCP (chặn SSRF, Path Traversal, Shell Injection & Exfiltration)."""
+    active_guard = guard if guard is not None else _DEFAULT_MCP_TOOL_CHAIN_GUARD
+    return active_guard.check_call(
+        session_id=session_id,
+        tool_name=tool_name,
+        arguments=arguments,
+        connector_type=connector_type,
+        target=target,
+    )
 
 
 @gan_nhan_tinh_nang(

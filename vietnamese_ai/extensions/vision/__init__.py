@@ -5,6 +5,8 @@ from vietnamese_ai.utils.lazy_loader import tao_lazy_getattr
 _LAZY = {
     "PhanLoaiHinhAnh": ("vietnamese_ai.vision.image_classifier", "PhanLoaiHinhAnh"),
     "TrichXuatVanBanAnh": ("vietnamese_ai.vision.ocr", "TrichXuatVanBanAnh"),
+    "BoNhanDienChuVietONNX": ("vietnamese_ai.vision.ocr", "BoNhanDienChuVietONNX"),
+    "VietOCRONNXEngine": ("vietnamese_ai.vision.ocr", "VietOCRONNXEngine"),
     "MoHinhThiGiacNgonNgu": ("vietnamese_ai.vision.vlm", "MoHinhThiGiacNgonNgu"),
     "VietnameseVLM": ("vietnamese_ai.vision.vlm", "VietnameseVLM"),
     "KhungGioiHan": ("vietnamese_ai.vision.image_ops", "KhungGioiHan"),
@@ -28,6 +30,9 @@ _LAZY = {
     "VisualPIIShield": ("vietnamese_ai.vision.detectors", "VisualPIIShield"),
     "KhoDaPhuongThucVAIDB": ("vietnamese_ai.rag.multimodal.vaidb_multimodal", "KhoDaPhuongThucVAIDB"),
     "MultimodalVAIDBStore": ("vietnamese_ai.rag.multimodal.vaidb_multimodal", "MultimodalVAIDBStore"),
+    "BoChuanDoThiGiacViDoc": ("vietnamese_ai.vision.benchmark", "BoChuanDoThiGiacViDoc"),
+    "ViDocVisionBenchmark": ("vietnamese_ai.vision.benchmark", "ViDocVisionBenchmark"),
+    "tinh_cer_wer": ("vietnamese_ai.vision.benchmark", "tinh_cer_wer"),
 }
 
 __all__ = list(_LAZY.keys())

@@ -46,6 +46,12 @@ classic-ml = [
     "scikit-learn>=1.0.0",
     "pandas>=1.3.0",
 ]
+edge = [
+    "numpy>=1.20.0,<3.0.0",
+]
+zkml = [
+    "numpy>=1.20.0,<3.0.0",
+]
 tabular = [
     "scikit-learn>=1.0.0",
     "pandas>=1.3.0",
@@ -145,6 +151,13 @@ rag = [
     "sentence-transformers>=2.2.2",
     "networkx>=2.6",
 ]
+legal = [
+    "pypdf>=3.0.0",
+    "python-docx>=1.0.0",
+    "pdfplumber>=0.10.0",
+    "pillow>=9.0.0",
+    "pytesseract>=0.3.10",
+]
 legal-rag = [
     "pypdf>=3.0.0",
     "python-docx>=1.0.0",
@@ -168,6 +181,9 @@ cloud-gpu = [
 ]
 pqc = [
     "cryptography>=46.0.0",
+]
+rust = [
+    "vietnamese-ai-rust>=31.3.0",
 ]
 full = [
     "scikit-learn>=1.0.0",

@@ -38,9 +38,15 @@ class BoDocTaiLieuPhapLy:
     )
     _RE_NHIEU_DONG_TRONG = re.compile(r"\n{3,}")
 
-    def __init__(self, bat_bao_ve_ocr: bool = True, bat_ocr_pdf_scan: bool = True) -> None:
+    def __init__(
+        self,
+        bat_bao_ve_ocr: bool = True,
+        bat_ocr_pdf_scan: bool = True,
+        cho_phep_metadata_test: bool = False,
+    ) -> None:
         self.bat_bao_ve_ocr = bat_bao_ve_ocr
         self.bat_ocr_pdf_scan = bat_ocr_pdf_scan
+        self.cho_phep_metadata_test = bool(cho_phep_metadata_test)
         self._tokenizer = BoTachTuTiengVietSieuToc()
 
     @staticmethod
@@ -343,7 +349,10 @@ class BoDocTaiLieuPhapLy:
         elif ext in self.DINH_DANG_ANH:
             from vietnamese_ai.vision.ocr import TrichXuatVanBanAnh
 
-            ocr = TrichXuatVanBanAnh(bat_bao_ve_anh=self.bat_bao_ve_ocr)
+            ocr = TrichXuatVanBanAnh(
+                bat_bao_ve_anh=self.bat_bao_ve_ocr,
+                cho_phep_metadata_test=self.cho_phep_metadata_test,
+            )
             kq_ocr = ocr.doc_van_ban(path)
             van_ban_tho = str(kq_ocr.get("van_ban", ""))
             dinh_dang = "anh_ocr"

@@ -14,8 +14,17 @@ class TestVersionDongBo:
         assert any(f'version = "{v}"' in text for v in ("31.0.0", "31.0.2", "31.0.3", "31.0.4", "31.1.0", "31.2.0", "31.3.0"))
 
     def test_setup_version(self):
-        text = Path("setup.py").read_text(encoding="utf-8")
-        assert any(f'version="{v}"' in text for v in ("31.0.0", "31.0.2", "31.0.3", "31.0.4", "31.1.0", "31.2.0", "31.3.0"))
+        import importlib.util
+
+        setup_path = Path("setup.py").resolve()
+        text = setup_path.read_text(encoding="utf-8")
+        assert "pyproject.toml" in text
+        assert f'version="{vietnamese_ai.__version__}"' not in text
+        spec = importlib.util.spec_from_file_location("_vai_setup_check", setup_path)
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        assert mod._doc_phien_ban_tu_pyproject(Path("pyproject.toml").resolve()) == vietnamese_ai.__version__
 
 
 class TestDieuPhoiCum:

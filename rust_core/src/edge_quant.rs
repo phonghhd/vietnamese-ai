@@ -12,7 +12,7 @@ fn read_f32_le(bytes: &[u8], idx: usize) -> f32 {
 
 #[inline]
 fn read_u32_le(bytes: &[u8], offset: &mut usize) -> PyResult<u32> {
-    if *offset + 4 > bytes.len() {
+    if bytes.len().saturating_sub(*offset) < 4 {
         return Err(pyo3::exceptions::PyValueError::new_err(
             "Dữ liệu nhị phân HNSW bị cắt cụt (u32)",
         ));
@@ -29,7 +29,7 @@ fn read_u32_le(bytes: &[u8], offset: &mut usize) -> PyResult<u32> {
 
 #[inline]
 fn read_i64_le(bytes: &[u8], offset: &mut usize) -> PyResult<i64> {
-    if *offset + 8 > bytes.len() {
+    if bytes.len().saturating_sub(*offset) < 8 {
         return Err(pyo3::exceptions::PyValueError::new_err(
             "Dữ liệu nhị phân HNSW bị cắt cụt (i64)",
         ));
@@ -338,7 +338,16 @@ pub fn fast_sq8_top_k_bytes(
     if n_docs == 0 || dim == 0 || top_k == 0 {
         return Ok(Vec::new());
     }
-    if query_f32_le.len() < dim * 4 || codes_i8.len() < n_docs * dim || scales_f32_le.len() < n_docs * 4 {
+    let q_req = dim
+        .checked_mul(4)
+        .ok_or_else(|| pyo3::exceptions::PyValueError::new_err("Tràn số kích thước query SQ8"))?;
+    let codes_req = n_docs
+        .checked_mul(dim)
+        .ok_or_else(|| pyo3::exceptions::PyValueError::new_err("Tràn số kích thước codes SQ8"))?;
+    let scales_req = n_docs
+        .checked_mul(4)
+        .ok_or_else(|| pyo3::exceptions::PyValueError::new_err("Tràn số kích thước scales SQ8"))?;
+    if query_f32_le.len() < q_req || codes_i8.len() < codes_req || scales_f32_le.len() < scales_req {
         return Err(pyo3::exceptions::PyValueError::new_err(
             "Kích thước bộ đệm không hợp lệ cho fast_sq8_top_k_bytes",
         ));
@@ -390,11 +399,19 @@ pub fn fast_binary_quantize_bytes(
         ));
     }
 
-    let words_per_vec = (dim + 63) / 64;
-    let bytes_per_vec = words_per_vec * 8;
+    let words_per_vec = dim
+        .checked_add(63)
+        .ok_or_else(|| pyo3::exceptions::PyValueError::new_err("Tràn số chiều Binary"))?
+        / 64;
+    let bytes_per_vec = words_per_vec
+        .checked_mul(8)
+        .ok_or_else(|| pyo3::exceptions::PyValueError::new_err("Tràn số byte mỗi vector Binary"))?;
+    let total_bin_bytes = n_docs
+        .checked_mul(bytes_per_vec)
+        .ok_or_else(|| pyo3::exceptions::PyValueError::new_err("Tràn số tổng byte Binary"))?;
 
     let out_bytes = py.allow_threads(|| {
-        let mut raw = vec![0u8; n_docs * bytes_per_vec];
+        let mut raw = vec![0u8; total_bin_bytes];
         raw.par_chunks_mut(bytes_per_vec)
             .enumerate()
             .for_each(|(doc_idx, dst_bytes)| {
@@ -448,9 +465,20 @@ pub fn fast_binary_hamming_top_k_bytes(
     if n_docs == 0 || dim == 0 || top_k == 0 {
         return Ok(Vec::new());
     }
-    let words_per_vec = (dim + 63) / 64;
-    let bytes_per_vec = words_per_vec * 8;
-    if query_f32_le.len() < dim * 4 || binary_u64_le.len() < n_docs * bytes_per_vec {
+    let words_per_vec = dim
+        .checked_add(63)
+        .ok_or_else(|| pyo3::exceptions::PyValueError::new_err("Tràn số chiều Binary"))?
+        / 64;
+    let bytes_per_vec = words_per_vec
+        .checked_mul(8)
+        .ok_or_else(|| pyo3::exceptions::PyValueError::new_err("Tràn số byte mỗi vector Binary"))?;
+    let q_req = dim
+        .checked_mul(4)
+        .ok_or_else(|| pyo3::exceptions::PyValueError::new_err("Tràn số kích thước query Binary"))?;
+    let bin_req = n_docs
+        .checked_mul(bytes_per_vec)
+        .ok_or_else(|| pyo3::exceptions::PyValueError::new_err("Tràn số kích thước bảng Binary"))?;
+    if query_f32_le.len() < q_req || binary_u64_le.len() < bin_req {
         return Err(pyo3::exceptions::PyValueError::new_err(
             "Kích thước bộ đệm không hợp lệ cho fast_binary_hamming_top_k_bytes",
         ));
@@ -497,12 +525,29 @@ pub fn fast_binary_rescore_sq8_top_k_bytes(
     if n_docs == 0 || dim == 0 || top_k == 0 {
         return Ok(Vec::new());
     }
-    let words_per_vec = (dim + 63) / 64;
-    let bytes_per_vec = words_per_vec * 8;
-    if query_f32_le.len() < dim * 4
-        || binary_u64_le.len() < n_docs * bytes_per_vec
-        || codes_i8.len() < n_docs * dim
-        || scales_f32_le.len() < n_docs * 4
+    let words_per_vec = dim
+        .checked_add(63)
+        .ok_or_else(|| pyo3::exceptions::PyValueError::new_err("Tràn số chiều Binary+SQ8"))?
+        / 64;
+    let bytes_per_vec = words_per_vec
+        .checked_mul(8)
+        .ok_or_else(|| pyo3::exceptions::PyValueError::new_err("Tràn số byte Binary+SQ8"))?;
+    let q_req = dim
+        .checked_mul(4)
+        .ok_or_else(|| pyo3::exceptions::PyValueError::new_err("Tràn số kích thước query Binary+SQ8"))?;
+    let bin_req = n_docs
+        .checked_mul(bytes_per_vec)
+        .ok_or_else(|| pyo3::exceptions::PyValueError::new_err("Tràn số kích thước bảng Binary+SQ8"))?;
+    let codes_req = n_docs
+        .checked_mul(dim)
+        .ok_or_else(|| pyo3::exceptions::PyValueError::new_err("Tràn số kích thước codes Binary+SQ8"))?;
+    let scales_req = n_docs
+        .checked_mul(4)
+        .ok_or_else(|| pyo3::exceptions::PyValueError::new_err("Tràn số kích thước scales Binary+SQ8"))?;
+    if query_f32_le.len() < q_req
+        || binary_u64_le.len() < bin_req
+        || codes_i8.len() < codes_req
+        || scales_f32_le.len() < scales_req
     {
         return Err(pyo3::exceptions::PyValueError::new_err(
             "Kích thước bộ đệm không hợp lệ cho fast_binary_rescore_sq8_top_k_bytes",
@@ -1059,7 +1104,11 @@ impl RustHNSWIndex {
         top_k: usize,
         ef_search: Option<usize>,
     ) -> PyResult<Vec<(usize, f32)>> {
-        if query_f32_le.len() < self.dim * 4 {
+        let q_req = self
+            .dim
+            .checked_mul(4)
+            .ok_or_else(|| pyo3::exceptions::PyValueError::new_err("Tràn số kích thước query HNSW"))?;
+        if query_f32_le.len() < q_req {
             return Err(pyo3::exceptions::PyValueError::new_err(
                 "Bộ đệm query float32 không đủ kích thước cho RustHNSWIndex",
             ));
@@ -1167,6 +1216,11 @@ impl RustHNSWIndex {
 
     #[staticmethod]
     fn from_bytes(py: Python<'_>, data: &[u8]) -> PyResult<Self> {
+        const MAX_DIM: usize = 65_536;
+        const MAX_DOCS: usize = 50_000_000;
+        const MAX_LAYERS: usize = 64;
+        const MAX_DEGREE: usize = 4_096;
+
         if data.len() < 49 || &data[0..4] != b"VHNS" {
             return Err(pyo3::exceptions::PyValueError::new_err(
                 "Định dạng nhị phân RustHNSWIndex không hợp lệ (sai magic header VHNS)",
@@ -1180,6 +1234,11 @@ impl RustHNSWIndex {
             ));
         }
         let dim = read_u32_le(data, &mut off)? as usize;
+        if dim == 0 || dim > MAX_DIM {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "Số chiều vector (dim) không hợp lệ trong RustHNSWIndex",
+            ));
+        }
         let m = read_u32_le(data, &mut off)? as usize;
         let ef_construction = read_u32_le(data, &mut off)? as usize;
         let ef_search = read_u32_le(data, &mut off)? as usize;
@@ -1189,62 +1248,171 @@ impl RustHNSWIndex {
         }
         let q_flag = data[off];
         off += 1;
+        if q_flag != 0 && q_flag != 1 {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "Mã lượng tử hóa không hợp lệ trong RustHNSWIndex",
+            ));
+        }
         let n_docs = read_u32_le(data, &mut off)? as usize;
+        if n_docs > MAX_DOCS {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "Số lượng vector (n_docs) vượt giới hạn an toàn trong RustHNSWIndex",
+            ));
+        }
         let ep_i64 = read_i64_le(data, &mut off)?;
-        let entry_point = if ep_i64 >= 0 { Some(ep_i64 as u32) } else { None };
+        let entry_point = if ep_i64 == -1 {
+            None
+        } else if ep_i64 >= 0 {
+            let ep_u64 = ep_i64 as u64;
+            if ep_u64 >= n_docs as u64 {
+                return Err(pyo3::exceptions::PyValueError::new_err(
+                    "Chỉ số entry_point vượt ngoài phạm vi n_docs trong RustHNSWIndex",
+                ));
+            }
+            Some(ep_u64 as u32)
+        } else {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "Giá trị entry_point không hợp lệ trong RustHNSWIndex",
+            ));
+        };
         let num_layers = read_u32_le(data, &mut off)? as usize;
+        if num_layers > MAX_LAYERS {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "Số tầng đồ thị (num_layers) vượt giới hạn an toàn trong RustHNSWIndex",
+            ));
+        }
+
+        let n_elems = n_docs
+            .checked_mul(dim)
+            .ok_or_else(|| pyo3::exceptions::PyValueError::new_err("Tràn số phần tử vector trong RustHNSWIndex"))?;
+        let storage_bytes = if q_flag == 0 {
+            n_elems
+                .checked_mul(4)
+                .ok_or_else(|| pyo3::exceptions::PyValueError::new_err("Tràn số kích thước fp32 trong RustHNSWIndex"))?
+        } else {
+            let scales_bytes = n_docs
+                .checked_mul(4)
+                .ok_or_else(|| pyo3::exceptions::PyValueError::new_err("Tràn số kích thước scales SQ8 trong RustHNSWIndex"))?;
+            n_elems
+                .checked_add(scales_bytes)
+                .ok_or_else(|| pyo3::exceptions::PyValueError::new_err("Tràn số kích thước SQ8 trong RustHNSWIndex"))?
+        };
+        let min_layers_bytes = num_layers
+            .checked_mul(4)
+            .ok_or_else(|| pyo3::exceptions::PyValueError::new_err("Tràn số byte tầng trong RustHNSWIndex"))?;
+        let min_needed = min_layers_bytes
+            .checked_add(storage_bytes)
+            .ok_or_else(|| pyo3::exceptions::PyValueError::new_err("Tràn số tổng kích thước trong RustHNSWIndex"))?;
+        if data.len().saturating_sub(off) < min_needed {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "Dữ liệu nhị phân RustHNSWIndex bị cắt cụt so với tiêu đề khai báo",
+            ));
+        }
 
         let mut layers = Vec::with_capacity(num_layers);
-        for _ in 0..num_layers {
-            let mut adj = vec![Vec::new(); n_docs];
+        for layer_idx in 0..num_layers {
             let count = read_u32_le(data, &mut off)? as usize;
+            if count > n_docs {
+                return Err(pyo3::exceptions::PyValueError::new_err(
+                    "Số nút trong tầng HNSW vượt quá n_docs",
+                ));
+            }
+            let rem_layers_min = (num_layers - 1 - layer_idx)
+                .checked_mul(4)
+                .ok_or_else(|| pyo3::exceptions::PyValueError::new_err("Tràn số byte tầng còn lại"))?;
+            let count_min_bytes = count
+                .checked_mul(8)
+                .ok_or_else(|| pyo3::exceptions::PyValueError::new_err("Tràn số byte nút trong tầng HNSW"))?;
+            let min_for_layer = count_min_bytes
+                .checked_add(rem_layers_min)
+                .and_then(|v| v.checked_add(storage_bytes))
+                .ok_or_else(|| pyo3::exceptions::PyValueError::new_err("Tràn số ngân sách byte HNSW"))?;
+            if data.len().saturating_sub(off) < min_for_layer {
+                return Err(pyo3::exceptions::PyValueError::new_err(
+                    "Thiếu dữ liệu nút đồ thị trong RustHNSWIndex",
+                ));
+            }
+            if count == 0 {
+                layers.push(Vec::new());
+                continue;
+            }
+            let mut entries: Vec<(usize, Vec<u32>)> = Vec::with_capacity(count);
+            let mut max_nid = 0usize;
             for _ in 0..count {
                 let nid = read_u32_le(data, &mut off)? as usize;
+                if nid >= n_docs {
+                    return Err(pyo3::exceptions::PyValueError::new_err(
+                        "Chỉ số nút (nid) vượt ngoài phạm vi n_docs trong RustHNSWIndex",
+                    ));
+                }
                 let deg = read_u32_le(data, &mut off)? as usize;
+                if deg > MAX_DEGREE {
+                    return Err(pyo3::exceptions::PyValueError::new_err(
+                        "Bậc kết nối nút (deg) vượt giới hạn an toàn trong RustHNSWIndex",
+                    ));
+                }
+                let deg_bytes = deg
+                    .checked_mul(4)
+                    .ok_or_else(|| pyo3::exceptions::PyValueError::new_err("Tràn số byte hàng xóm HNSW"))?;
+                let min_for_nbs = deg_bytes
+                    .checked_add(rem_layers_min)
+                    .and_then(|v| v.checked_add(storage_bytes))
+                    .ok_or_else(|| pyo3::exceptions::PyValueError::new_err("Tràn số ngân sách hàng xóm HNSW"))?;
+                if data.len().saturating_sub(off) < min_for_nbs {
+                    return Err(pyo3::exceptions::PyValueError::new_err(
+                        "Thiếu dữ liệu danh sách hàng xóm trong RustHNSWIndex",
+                    ));
+                }
                 let mut nbs = Vec::with_capacity(deg);
                 for _ in 0..deg {
-                    nbs.push(read_u32_le(data, &mut off)?);
+                    let nb = read_u32_le(data, &mut off)?;
+                    if (nb as usize) >= n_docs {
+                        return Err(pyo3::exceptions::PyValueError::new_err(
+                            "Chỉ số hàng xóm (nb) vượt ngoài phạm vi n_docs trong RustHNSWIndex",
+                        ));
+                    }
+                    nbs.push(nb);
                 }
-                if nid < n_docs {
-                    adj[nid] = nbs;
+                if nid > max_nid {
+                    max_nid = nid;
                 }
+                entries.push((nid, nbs));
+            }
+            let mut adj = vec![Vec::new(); max_nid + 1];
+            for (nid, nbs) in entries {
+                adj[nid] = nbs;
             }
             layers.push(adj);
         }
 
+        let end_storage = off
+            .checked_add(storage_bytes)
+            .ok_or_else(|| pyo3::exceptions::PyValueError::new_err("Tràn số offset dữ liệu vector HNSW"))?;
+        if end_storage > data.len() {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "Thiếu dữ liệu vector trong RustHNSWIndex",
+            ));
+        }
+
         let storage = py.allow_threads(|| -> PyResult<HnswStorage> {
             if q_flag == 0 {
-                let n_elems = n_docs * dim;
-                if off + n_elems * 4 > data.len() {
-                    return Err(pyo3::exceptions::PyValueError::new_err(
-                        "Thiếu dữ liệu vector fp32 trong RustHNSWIndex",
-                    ));
-                }
                 let mut vecs = Vec::with_capacity(n_elems);
                 for i in 0..n_elems {
                     let o = off + i * 4;
                     vecs.push(f32::from_le_bytes([data[o], data[o + 1], data[o + 2], data[o + 3]]));
                 }
                 Ok(HnswStorage::Fp32(vecs))
-            } else if q_flag == 1 {
-                let n_elems = n_docs * dim;
-                if off + n_elems + n_docs * 4 > data.len() {
-                    return Err(pyo3::exceptions::PyValueError::new_err(
-                        "Thiếu dữ liệu vector sq8 trong RustHNSWIndex",
-                    ));
-                }
-                let codes: Vec<i8> = data[off..off + n_elems].iter().map(|&b| b as i8).collect();
-                off += n_elems;
+            } else {
+                let codes_end = off
+                    .checked_add(n_elems)
+                    .ok_or_else(|| pyo3::exceptions::PyValueError::new_err("Tràn số offset codes SQ8"))?;
+                let codes: Vec<i8> = data[off..codes_end].iter().map(|&b| b as i8).collect();
                 let mut scales = Vec::with_capacity(n_docs);
                 for i in 0..n_docs {
-                    let o = off + i * 4;
+                    let o = codes_end + i * 4;
                     scales.push(f32::from_le_bytes([data[o], data[o + 1], data[o + 2], data[o + 3]]));
                 }
                 Ok(HnswStorage::Sq8 { codes, scales })
-            } else {
-                Err(pyo3::exceptions::PyValueError::new_err(
-                    "Mã lượng tử hóa không hợp lệ trong RustHNSWIndex",
-                ))
             }
         })?;
 
@@ -1323,7 +1491,13 @@ pub fn fast_bitnet_158_pack_bytes(
         ));
     }
 
-    let packed_cols = (in_features + 3) / 4;
+    let packed_cols = in_features
+        .checked_add(3)
+        .ok_or_else(|| pyo3::exceptions::PyValueError::new_err("Tràn số cột BitNet"))?
+        / 4;
+    let out_len = out_features
+        .checked_mul(packed_cols)
+        .ok_or_else(|| pyo3::exceptions::PyValueError::new_err("Tràn số byte đầu ra BitNet"))?;
     let (packed, scale) = py.allow_threads(|| {
         let sum_abs: f64 = (0..total)
             .into_par_iter()
@@ -1332,7 +1506,7 @@ pub fn fast_bitnet_158_pack_bytes(
         let scale = ((sum_abs / (total as f64)) as f32).max(1e-5);
         let inv_scale = 1.0f32 / scale;
 
-        let mut out = vec![0u8; out_features * packed_cols];
+        let mut out = vec![0u8; out_len];
         out.par_chunks_mut(packed_cols)
             .enumerate()
             .for_each(|(r, row_bytes)| {
@@ -1374,18 +1548,35 @@ pub fn fast_bitnet_158_matmul_bytes(
     if n_rows == 0 || in_features == 0 || out_features == 0 {
         return Ok(PyBytes::new_bound(py, &[]).unbind());
     }
-    let packed_cols = (in_features + 3) / 4;
-    if x_f32_le.len() < n_rows * in_features * 4 || packed_w.len() < out_features * packed_cols {
+    let packed_cols = in_features
+        .checked_add(3)
+        .ok_or_else(|| pyo3::exceptions::PyValueError::new_err("Tràn số cột BitNet matmul"))?
+        / 4;
+    let x_elems = n_rows
+        .checked_mul(in_features)
+        .ok_or_else(|| pyo3::exceptions::PyValueError::new_err("Tràn số phần tử đầu vào BitNet"))?;
+    let x_req = x_elems
+        .checked_mul(4)
+        .ok_or_else(|| pyo3::exceptions::PyValueError::new_err("Tràn số byte đầu vào BitNet"))?;
+    let w_req = out_features
+        .checked_mul(packed_cols)
+        .ok_or_else(|| pyo3::exceptions::PyValueError::new_err("Tràn số byte trọng số BitNet"))?;
+    let total_out = n_rows
+        .checked_mul(out_features)
+        .ok_or_else(|| pyo3::exceptions::PyValueError::new_err("Tràn số phần tử đầu ra BitNet"))?;
+    let out_bytes_cap = total_out
+        .checked_mul(4)
+        .ok_or_else(|| pyo3::exceptions::PyValueError::new_err("Tràn số byte đầu ra BitNet"))?;
+    if x_f32_le.len() < x_req || packed_w.len() < w_req {
         return Err(pyo3::exceptions::PyValueError::new_err(
             "Bộ đệm đầu vào hoặc trọng số 2-bit BitNet không đủ kích thước",
         ));
     }
 
     let out_bytes = py.allow_threads(|| {
-        let x_f32: Vec<f32> = (0..n_rows * in_features)
+        let x_f32: Vec<f32> = (0..x_elems)
             .map(|i| read_f32_le(x_f32_le, i))
             .collect();
-        let total_out = n_rows * out_features;
         let mut y_f32 = vec![0.0f32; total_out];
 
         #[inline]
@@ -1462,7 +1653,7 @@ pub fn fast_bitnet_158_matmul_bytes(
             });
         }
 
-        let mut bytes = Vec::with_capacity(total_out * 4);
+        let mut bytes = Vec::with_capacity(out_bytes_cap);
         for v in y_f32 {
             bytes.extend_from_slice(&v.to_le_bytes());
         }

@@ -221,23 +221,56 @@ class UngDungWeb:
         self._target_col: Optional[Any] = None
 
     def _xu_ly_upload(self, form_data: dict, file_data: bytes) -> dict:
-        """Xử lý upload dữ liệu CSV."""
+        """Xử lý upload dữ liệu CSV (ưu tiên pandas nếu có, tự fallback sang `csv` chuẩn Python)."""
         try:
             import io
 
-            import pandas as pd
+            target = str(form_data.get("target", "") or "").strip()
+            try:
+                import pandas as pd
 
-            df = pd.read_csv(io.BytesIO(file_data))
-            target = form_data.get("target", "").strip()
+                df = pd.read_csv(io.BytesIO(file_data))
+                columns = list(df.columns)
+                if target and target in df.columns:
+                    labels = df[target].values
+                    data = df.drop(columns=[target]).values
+                    target_col = target
+                else:
+                    labels = df.iloc[:, -1].values
+                    data = df.iloc[:, :-1].values
+                    target_col = df.columns[-1]
+            except ImportError:
+                import csv
 
-            if target and target in df.columns:
-                labels = df[target].values
-                data = df.drop(columns=[target]).values
-                target_col = target
-            else:
-                labels = df.iloc[:, -1].values
-                data = df.iloc[:, :-1].values
-                target_col = df.columns[-1]
+                import numpy as np
+
+                rows = [
+                    r
+                    for r in csv.reader(io.StringIO(file_data.decode("utf-8")))
+                    if r and any(c.strip() for c in r)
+                ]
+                if len(rows) < 2:
+                    raise ValueError("Tệp CSV rỗng hoặc thiếu dòng dữ liệu.")
+                columns = [c.strip() for c in rows[0]]
+                target_idx = columns.index(target) if (target and target in columns) else len(columns) - 1
+                target_col = columns[target_idx]
+                feat_idxs = [i for i in range(len(columns)) if i != target_idx]
+
+                def _parse_val(v: str) -> Any:
+                    s = v.strip()
+                    try:
+                        iv = int(s)
+                        return iv
+                    except ValueError:
+                        try:
+                            return float(s)
+                        except ValueError:
+                            return s
+
+                data_rows = [[float(r[i]) for i in feat_idxs] for r in rows[1:]]
+                label_rows = [_parse_val(r[target_idx]) for r in rows[1:]]
+                data = np.asarray(data_rows, dtype=float)
+                labels = np.asarray(label_rows)
 
             self._labels = labels
             self._data = data
@@ -248,7 +281,7 @@ class UngDungWeb:
                 "so_mau": len(data),
                 "so_dac_trung": data.shape[1],
                 "cot_nhan": target_col,
-                "cac_cot": list(df.columns),
+                "cac_cot": columns,
             }
         except Exception as e:
             return {"status": "error", "message": str(e)}

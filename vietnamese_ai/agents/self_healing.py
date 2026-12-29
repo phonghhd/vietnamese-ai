@@ -81,7 +81,7 @@ class SelfHealingAgent(TacTu):
     def tu_sua_loi_voi_refine(self, ma_loi: str, yeu_cau: str) -> str:
         """Sử dụng SelfRefine để phân tích và tinh chỉnh phương án sửa lỗi."""
         if not self.bo_refine:
-            from vietnamese_ai.salm.self_refine import SelfRefine
+            from vietnamese_ai.agents.refinement import SelfRefine
 
             self.bo_refine = SelfRefine(
                 ham_sinh=self._goi_llm_don,

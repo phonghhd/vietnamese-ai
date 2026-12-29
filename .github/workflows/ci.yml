@@ -2,9 +2,12 @@ name: CI
 
 on:
   push:
-    branches: [main, develop]
+    branches: [main, develop, feat/vision-edge]
   pull_request:
-    branches: [main]
+    branches: [main, feat/vision-edge]
+
+permissions:
+  contents: read
 
 jobs:
   quality-and-security-gates:
@@ -66,6 +69,11 @@ jobs:
 
       - name: Verify release readiness gate
         run: vai release-check
+
+      - name: Verify v32 core hygiene audit & realistic vision benchmark
+        run: |
+          vai audit-v32 --json
+          pytest tests/test_phase2_realistic_vision_benchmark.py -v
 
   rust-core-parity:
     name: Rust Core Build & Native Parity

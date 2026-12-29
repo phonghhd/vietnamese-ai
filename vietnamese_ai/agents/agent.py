@@ -105,7 +105,7 @@ class TacTu:
         if bo_consistency is not None:
             self.bo_consistency = bo_consistency
         elif self.dung_self_consistency:
-            from vietnamese_ai.salm.self_consistency import SelfConsistency
+            from vietnamese_ai.agents.refinement import SelfConsistency
 
             self.bo_consistency = SelfConsistency(
                 ham_sinh=self._goi_llm_don,
@@ -118,7 +118,7 @@ class TacTu:
         if bo_refine is not None:
             self.bo_refine = bo_refine
         elif self.dung_self_refine:
-            from vietnamese_ai.salm.self_refine import SelfRefine
+            from vietnamese_ai.agents.refinement import SelfRefine
 
             self.bo_refine = SelfRefine(
                 ham_sinh=self._goi_llm_don,
@@ -414,7 +414,7 @@ class TacTu:
             Câu trả lời sau khi được tinh chỉnh và nâng cao chất lượng.
         """
         if not self.bo_refine:
-            from vietnamese_ai.salm.self_refine import SelfRefine
+            from vietnamese_ai.agents.refinement import SelfRefine
 
             self.bo_refine = SelfRefine(
                 ham_sinh=self._goi_llm_don,

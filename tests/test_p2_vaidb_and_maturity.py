@@ -121,7 +121,7 @@ def test_vaidb_aes256_gcm_encryption_no_fts5_leak_and_tamper_fail_closed(tmp_pat
         fts_hits = reopened.tim_kiem_fts("Dự án Sao Mai 999", top_k=3)
         assert len(fts_hits) == 1
         assert fts_hits[0]["ma"] == "sec_0"
-        assert fts_hits[0]["loai"] == "fts_encrypted_memory"
+        assert fts_hits[0]["loai"] == "fts5_blind_index"
 
         docs = reopened.danh_sach_tai_lieu()
         assert len(docs) == 1

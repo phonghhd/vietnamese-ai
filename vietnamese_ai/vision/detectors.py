@@ -23,6 +23,7 @@ import numpy as np
 from vietnamese_ai.vision.cnn import TrinhChayONNXThiGiac
 from vietnamese_ai.vision.image_ops import (
     KhungGioiHan,
+    _gop_khung_chong_lap,
     gian_no_nhi_phan,
     lam_mo_vung_anh,
     phat_hien_bien_sobel,
@@ -425,6 +426,24 @@ def giai_ma_yolo_outputs(
 # =============================================================================
 # Bộ Phát Hiện Khuôn Mặt (YuNet / SCRFD ONNX + MTCNN Kế Thừa + Skin-BFS)
 # =============================================================================
+def _tu_dong_khop_kich_thuoc_onnx(
+    runtime: Optional[TrinhChayONNXThiGiac],
+    mac_dinh: Tuple[int, int],
+) -> Tuple[int, int]:
+    """Đọc kích thước đầu vào tĩnh `(H, W)` từ đồ thị ONNX nếu mô hình cố định chiều ảnh."""
+    if runtime is None:
+        return mac_dinh
+    try:
+        inps = runtime._session.get_inputs()
+        if inps and len(inps[0].shape) == 4:
+            h_dim, w_dim = inps[0].shape[2], inps[0].shape[3]
+            if isinstance(h_dim, int) and isinstance(w_dim, int) and h_dim > 0 and w_dim > 0:
+                return (h_dim, w_dim)
+    except Exception:
+        pass
+    return mac_dinh
+
+
 class BoPhatHienKhuonMat:
     """Bộ phát hiện khuôn mặt Edge-First (`EdgeFaceDetector`).
 
@@ -467,6 +486,9 @@ class BoPhatHienKhuonMat:
                 try:
                     self._runtime = TrinhChayONNXThiGiac(
                         self.duong_dan_onnx, nha_cung_cap=nha_cung_cap
+                    )
+                    self.kich_thuoc_dau_vao = _tu_dong_khop_kich_thuoc_onnx(
+                        self._runtime, self.kich_thuoc_dau_vao
                     )
                 except (FileNotFoundError, RuntimeError):
                     if self.strict:
@@ -696,6 +718,45 @@ class BoPhatHienKhuonMat:
             "khuon_mat": [b.to_dict() for b in boxes],
         }
 
+    @classmethod
+    def tu_hub(
+        cls,
+        preset: str = "yunet-face",
+        *,
+        thu_muc_luu: Optional[Union[str, Path]] = None,
+        tu_dong_tai: bool = False,
+        nguong_tin_cay: float = 0.6,
+        nguong_nms: float = 0.35,
+        strict: bool = False,
+        nha_cung_cap: Optional[Sequence[str]] = None,
+    ) -> "BoPhatHienKhuonMat":
+        """Khởi tạo trực tiếp bộ phát hiện khuôn mặt từ preset Vision Hub (`yunet-face`, `yunet-face-int8`, `scrfd-2.5g`)."""
+        from vietnamese_ai.edge.model_hub import QuanLyMoHinhEdge
+
+        hub = QuanLyMoHinhEdge(thu_muc_luu=thu_muc_luu)
+        ma = preset.strip().lower()
+        if ma not in hub.danh_muc_thi_giac:
+            raise ValueError(f"Preset khuôn mặt '{preset}' không có trong Vision Hub.")
+        info = hub.danh_muc_thi_giac[ma]
+        onnx_path = hub.tim_mo_hinh_thi_giac(ma)
+        if onnx_path is None and tu_dong_tai:
+            res = hub.tai_mo_hinh_thi_giac(ma, chay_that=True)
+            onnx_path = Path(str(res["duong_dan_onnx"]))
+        che_do = "scrfd_onnx" if info.loai == "face_scrfd" else "yunet_onnx"
+        if onnx_path is None and not strict:
+            che_do = "auto"
+        return cls(
+            che_do=che_do,
+            duong_dan_onnx=onnx_path,
+            kich_thuoc_dau_vao=info.kich_thuoc_dau_vao,
+            nguong_tin_cay=nguong_tin_cay,
+            nguong_nms=nguong_nms,
+            strict=strict,
+            nha_cung_cap=nha_cung_cap,
+        )
+
+    from_hub = tu_hub
+
 
 # =============================================================================
 # Bộ Phát Hiện Vật Thể & Bố Cục Tài Liệu YOLO11 / DocLayout-YOLO ONNX
@@ -725,6 +786,9 @@ class BoPhatHienVatTheONNX:
         if self.duong_dan_onnx is not None:
             try:
                 self._runtime = TrinhChayONNXThiGiac(self.duong_dan_onnx, nha_cung_cap=nha_cung_cap)
+                self.kich_thuoc_dau_vao = _tu_dong_khop_kich_thuoc_onnx(
+                    self._runtime, self.kich_thuoc_dau_vao
+                )
             except (FileNotFoundError, RuntimeError):
                 if self.strict:
                     raise
@@ -790,6 +854,43 @@ class BoPhatHienVatTheONNX:
             **self.thong_tin_lan_chay_cuoi,
             "doi_tuong": [b.to_dict() for b in boxes],
         }
+
+    @classmethod
+    def tu_hub(
+        cls,
+        preset: str = "doclayout-yolo",
+        *,
+        thu_muc_luu: Optional[Union[str, Path]] = None,
+        tu_dong_tai: bool = False,
+        nhan_lop: Optional[Mapping[int, str]] = None,
+        nguong_tin_cay: float = 0.35,
+        nguong_nms: float = 0.45,
+        strict: bool = False,
+        nha_cung_cap: Optional[Sequence[str]] = None,
+    ) -> "BoPhatHienVatTheONNX":
+        """Khởi tạo trực tiếp bộ tách bố cục tài liệu / vật thể từ Vision Hub (`doclayout-yolo`)."""
+        from vietnamese_ai.edge.model_hub import QuanLyMoHinhEdge
+
+        hub = QuanLyMoHinhEdge(thu_muc_luu=thu_muc_luu)
+        ma = preset.strip().lower()
+        if ma not in hub.danh_muc_thi_giac:
+            raise ValueError(f"Preset vật thể/bố cục '{preset}' không có trong Vision Hub.")
+        info = hub.danh_muc_thi_giac[ma]
+        onnx_path = hub.tim_mo_hinh_thi_giac(ma)
+        if onnx_path is None and tu_dong_tai:
+            res = hub.tai_mo_hinh_thi_giac(ma, chay_that=True)
+            onnx_path = Path(str(res["duong_dan_onnx"]))
+        return cls(
+            duong_dan_onnx=onnx_path,
+            nhan_lop=nhan_lop if nhan_lop is not None else DOCLAYOUT_LABELS,
+            kich_thuoc_dau_vao=info.kich_thuoc_dau_vao,
+            nguong_tin_cay=nguong_tin_cay,
+            nguong_nms=nguong_nms,
+            strict=strict,
+            nha_cung_cap=nha_cung_cap,
+        )
+
+    from_hub = tu_hub
 
 
 # =============================================================================
@@ -903,7 +1004,7 @@ class ChePIIHinhAnh:
                     dien_tich_toi_thieu=20,
                     nhan_mac_dinh="red_stamp",
                 )
-                vung_can_che.extend(stamps)
+                vung_can_che.extend(_gop_khung_chong_lap(stamps, le_px=4))
             if self.che_chu_ky_xanh and np.any(m_blue):
                 _, sigs = tim_thanh_phan_lien_thong_bfs(
                     gian_no_nhi_phan(m_blue, 3, 5),
@@ -911,7 +1012,7 @@ class ChePIIHinhAnh:
                     dien_tich_toi_thieu=20,
                     nhan_mac_dinh="blue_signature",
                 )
-                vung_can_che.extend(sigs)
+                vung_can_che.extend(_gop_khung_chong_lap(sigs, le_px=4))
 
         if self.che_ma_qr_day_dac:
             vung_can_che.extend(self._phat_hien_qr_sobel_bfs(rgb))

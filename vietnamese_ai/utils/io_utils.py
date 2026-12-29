@@ -6,10 +6,11 @@ import json
 import os
 import pickle
 import secrets
+import sys
 import tempfile
 import warnings
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, cast
 
 import numpy as np
 
@@ -33,6 +34,14 @@ class RestrictedUnpickler(pickle.Unpickler):
         "pty",
         "commands",
         "marshal",
+        "pathlib",
+        "logging",
+        "sqlite3",
+        "webbrowser",
+        "pdb",
+        "code",
+        "runpy",
+        "builtins",
     }
 
     BLOCKED_BUILTINS = {
@@ -49,7 +58,7 @@ class RestrictedUnpickler(pickle.Unpickler):
         "input",
     }
 
-    # Strict allowlist of safe ML/data namespaces (excludes sandbox/extreme/agents/api/cli/testing/f2py RCE gadgets!)
+    # Strict allowlist of safe ML/data namespaces (excludes sandbox/extreme/agents/api/cli/rag/testing/f2py gadgets!)
     BLOCKED_SUBMODULE_PREFIXES = (
         "vietnamese_ai.sandbox",
         "vietnamese_ai.extreme",
@@ -57,7 +66,9 @@ class RestrictedUnpickler(pickle.Unpickler):
         "vietnamese_ai.api",
         "vietnamese_ai.cli",
         "vietnamese_ai.edge",
+        "vietnamese_ai.rag",
         "vietnamese_ai.utils.io_utils",
+        "vietnamese_ai.utils.logger",
         "numpy.f2py",
         "numpy.testing",
         "numpy.distutils",
@@ -72,7 +83,6 @@ class RestrictedUnpickler(pickle.Unpickler):
         "vietnamese_ai.models.",
         "vietnamese_ai.core.",
         "vietnamese_ai.nlp.",
-        "vietnamese_ai.rag.",
         "vietnamese_ai.transformer.",
         "vietnamese_ai.neural.",
         "vietnamese_ai.preprocessing.",
@@ -85,7 +95,6 @@ class RestrictedUnpickler(pickle.Unpickler):
     )
 
     ALLOWED_RECONSTRUCTORS = {
-        ("logging", "getLogger"),
         ("numpy._core.multiarray", "_reconstruct"),
         ("numpy._core.multiarray", "scalar"),
         ("numpy._core.numeric", "_frombuffer"),
@@ -98,7 +107,6 @@ class RestrictedUnpickler(pickle.Unpickler):
     }
 
     ALLOWED_MODEL_CLASSES = {
-        ("vietnamese_ai.utils.logger", "Logger"),
         ("vietnamese_ai.fine_tuning.lora", "LoRALayer"),
         ("vietnamese_ai.fine_tuning.lora", "LoRAAdapter"),
         ("vietnamese_ai.fine_tuning.lora", "QLoRAAdapter"),
@@ -130,9 +138,6 @@ class RestrictedUnpickler(pickle.Unpickler):
         ("collections", "OrderedDict"),
         ("collections", "defaultdict"),
         ("collections", "deque"),
-        ("pathlib", "PosixPath"),
-        ("pathlib", "WindowsPath"),
-        ("pathlib", "Path"),
         ("numpy", "ndarray"),
         ("numpy", "dtype"),
         ("numpy", "float32"),
@@ -156,8 +161,16 @@ class RestrictedUnpickler(pickle.Unpickler):
         self.cho_phep_mo_hinh = cho_phep_mo_hinh
         self.cho_phep_lop_da_ky = cho_phep_lop_da_ky
 
+    def _la_module_mo_hinh_hop_le(self, module: str) -> bool:
+        return any(
+            module == pref.rstrip(".") or module.startswith(pref)
+            for pref in self.ALLOWED_MODEL_MODULE_PREFIXES
+        )
+
     def find_class(self, module: str, name: str) -> Any:
         root_mod = module.split(".")[0]
+        if (module, name) in self.ALLOWED_CLASSES or (module, name) in self.ALLOWED_RECONSTRUCTORS:
+            return super().find_class(module, name)
         if root_mod in self.BLOCKED_MODULES or (module == "builtins" and name in self.BLOCKED_BUILTINS):
             raise pickle.UnpicklingError(
                 f"Bảo mật: Đã chặn hành vi deserialize nguy hiểm '{module}.{name}'."
@@ -166,11 +179,8 @@ class RestrictedUnpickler(pickle.Unpickler):
             raise pickle.UnpicklingError(
                 f"Bảo mật: Đã chặn namespace bị cấm trong pickle '{module}.{name}'."
             )
-        if (module, name) in self.ALLOWED_CLASSES or (module, name) in self.ALLOWED_RECONSTRUCTORS:
-            return super().find_class(module, name)
         if self.cho_phep_mo_hinh and (
-            (module, name) in self.ALLOWED_MODEL_CLASSES
-            or any(module == pref.rstrip(".") or module.startswith(pref) for pref in self.ALLOWED_MODEL_MODULE_PREFIXES)
+            (module, name) in self.ALLOWED_MODEL_CLASSES or self._la_module_mo_hinh_hop_le(module)
         ):
             obj = super().find_class(module, name)
             # Only allow class types (never arbitrary helper functions/executors!)
@@ -180,12 +190,21 @@ class RestrictedUnpickler(pickle.Unpickler):
                 f"Bảo mật: Chỉ cho phép class trong namespace mô hình, từ chối đối tượng callable '{module}.{name}'."
             )
         if self.cho_phep_lop_da_ky:
-            from vietnamese_ai.core.pipeline import Pipeline
-            from vietnamese_ai.models.base import BaseModel
+            # Strict pre-import allowlist: NEVER call __import__(module) on arbitrary untrusted modules!
+            if self._la_module_mo_hinh_hop_le(module):
+                from vietnamese_ai.core.pipeline import Pipeline
+                from vietnamese_ai.models.base import BaseModel
 
-            obj = super().find_class(module, name)
-            if isinstance(obj, type) and issubclass(obj, (BaseModel, Pipeline)):
-                return obj
+                obj = super().find_class(module, name)
+                if isinstance(obj, type) and issubclass(obj, (BaseModel, Pipeline)):
+                    return obj
+            elif module == "__main__" and module in sys.modules:
+                from vietnamese_ai.core.pipeline import Pipeline
+                from vietnamese_ai.models.base import BaseModel
+
+                obj = getattr(sys.modules[module], name, None)
+                if isinstance(obj, type) and issubclass(obj, (BaseModel, Pipeline)):
+                    return obj
         raise pickle.UnpicklingError(
             f"Không cho phép deserialize: {module}.{name}. "
             "Chỉ cho phép các kiểu dữ liệu & lớp mô hình trong danh sách trắng an toàn."
@@ -231,16 +250,25 @@ class LuuTai:
             Path.home() / ".vietnamese_ai" / ".signing_key",
             Path(tempfile.gettempdir()) / f".vai_signing_key_{os.getuid() if hasattr(os, 'getuid') else 'local'}",
         ]
+        nofollow = getattr(os, "O_NOFOLLOW", 0)
         for key_path in cac_vi_tri:
             try:
+                if key_path.is_symlink():
+                    continue
                 if key_path.is_file():
-                    raw = key_path.read_text(encoding="utf-8").strip()
+                    rfd = os.open(str(key_path), os.O_RDONLY | nofollow)
+                    with os.fdopen(rfd, "r", encoding="utf-8") as rf:
+                        raw = rf.read().strip()
                     if len(raw) >= 32:
                         cls._KHOA_CUC_BO = raw
                         return raw
                 key_path.parent.mkdir(parents=True, exist_ok=True)
                 new_key = secrets.token_hex(32)
-                fd = os.open(str(key_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                fd = os.open(str(key_path), os.O_CREAT | os.O_WRONLY | nofollow, 0o600)
+                try:
+                    os.ftruncate(fd, 0)
+                except OSError:
+                    pass
                 with os.fdopen(fd, "w", encoding="utf-8") as f:
                     f.write(new_key)
                 cls._KHOA_CUC_BO = new_key
@@ -363,7 +391,7 @@ class LuuTai:
         """Lưu nhiều mảng numpy vào một file .npz."""
         duong_dan_path = Path(duong_dan)
         duong_dan_path.parent.mkdir(parents=True, exist_ok=True)
-        np.savez_compressed(duong_dan_path, allow_pickle=True, **matran)
+        cast(Any, np.savez_compressed)(duong_dan_path, **matran)
 
     @staticmethod
     def tai_numpy(duong_dan: str) -> Dict[str, np.ndarray]:

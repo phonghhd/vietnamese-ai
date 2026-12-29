@@ -17,6 +17,12 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, 
 
 import numpy as np
 
+_PILImage: Any
+try:
+    from PIL import Image as _PILImage
+except Exception:
+    _PILImage = None
+
 TNode = TypeVar("TNode")
 
 
@@ -236,66 +242,189 @@ def tach_dau_do_va_chu_ky_xanh(anh_rgb: np.ndarray) -> Tuple[np.ndarray, np.ndar
     max_gb = np.maximum(g, b)
     max_rg = np.maximum(r, g)
 
-    # Con dấu đỏ hành chính: kênh R nổi trội rõ rệt so với G và B
-    mask_dau_do = (r >= 115.0) & ((r - max_gb) >= 40.0) & (r >= max_gb * 1.35)
+    # Con dấu đỏ hành chính: kênh R nổi trội rõ rệt so với cả G và B (tránh nhầm tông da người có G cao)
+    mask_dau_do = (r >= 115.0) & ((r - max_gb) >= 45.0) & (r >= max_gb * 1.60)
     # Chữ ký bút bi mực xanh: kênh B nổi trội so với R và không quá sáng (tránh nền trắng)
     mask_chu_ky = (b >= 90.0) & ((b - r) >= 35.0) & ((b - g) >= 15.0) & (max_rg <= 210.0)
     return mask_dau_do.astype(bool), mask_chu_ky.astype(bool)
 
 
+def _gop_khung_chong_lap(khung_list: Sequence[KhungGioiHan], le_px: int = 4) -> List[KhungGioiHan]:
+    """Gộp các khung con lồng nhau hoặc sát nhau (ví dụ vòng ngoài + vòng trong + ngôi sao của 1 con dấu tròn VN)."""
+    if len(khung_list) <= 1:
+        return list(khung_list)
+    pad = max(0, int(le_px))
+    boxes = [
+        KhungGioiHan(
+            x1=b.x1,
+            y1=b.y1,
+            x2=b.x2,
+            y2=b.y2,
+            dien_tich=b.dien_tich,
+            nhan=b.nhan,
+            do_tin_cay=b.do_tin_cay,
+            diem_moc=b.diem_moc,
+        )
+        for b in khung_list
+    ]
+    changed = True
+    while changed and len(boxes) > 1:
+        changed = False
+        merged: List[KhungGioiHan] = []
+        used = [False] * len(boxes)
+        for i in range(len(boxes)):
+            if used[i]:
+                continue
+            cur = boxes[i]
+            used[i] = True
+            for j in range(i + 1, len(boxes)):
+                if used[j]:
+                    continue
+                oth = boxes[j]
+                if (
+                    cur.x1 - pad <= oth.x2
+                    and oth.x1 - pad <= cur.x2
+                    and cur.y1 - pad <= oth.y2
+                    and oth.y1 - pad <= cur.y2
+                ):
+                    cur = KhungGioiHan(
+                        x1=min(cur.x1, oth.x1),
+                        y1=min(cur.y1, oth.y1),
+                        x2=max(cur.x2, oth.x2),
+                        y2=max(cur.y2, oth.y2),
+                        dien_tich=cur.dien_tich + oth.dien_tich,
+                        nhan=cur.nhan or oth.nhan,
+                        do_tin_cay=max(cur.do_tin_cay, oth.do_tin_cay),
+                    )
+                    used[j] = True
+                    changed = True
+            merged.append(cur)
+        boxes = merged
+    boxes.sort(key=lambda b: (b.y1, b.x1))
+    return boxes
+
+
 def xoay_anh_song_tuyen(anh: np.ndarray, goc_do: float, gia_tri_nen: float = 255.0) -> np.ndarray:
-    """Xoay ảnh 2D hoặc 3D theo góc độ bằng nội suy song tuyến (bilinear) thuần NumPy."""
-    arr = np.asarray(anh, dtype=np.float32)
+    """Xoay ảnh 2D hoặc 3D theo góc độ bằng nội suy song tuyến (bilinear).
+
+    Tự động tăng tốc bằng C/SIMD của Pillow khi có sẵn và tương thích; dự phòng
+    100% thuần NumPy với toán tử nội suy song tuyến tương đương (Zero-Dependency).
+    """
+    raw = np.asarray(anh)
     if abs(float(goc_do)) < 1e-4:
-        return arr.copy()
-    h, w = arr.shape[:2]
+        return np.asarray(raw, dtype=np.float32).copy()
+    h, w = raw.shape[:2]
     rad = math.radians(float(goc_do))
     cos_a = math.cos(rad)
     sin_a = math.sin(rad)
     cy = (h - 1) / 2.0
     cx = (w - 1) / 2.0
 
-    yy, xx = np.meshgrid(np.arange(h, dtype=np.float32), np.arange(w, dtype=np.float32), indexing="ij")
-    dy = yy - cy
-    dx = xx - cx
-    src_x = cos_a * dx + sin_a * dy + cx
-    src_y = -sin_a * dx + cos_a * dy + cy
+    # Tăng tốc tùy chọn bằng phép biến đổi Affine song tuyến của Pillow (cùng inverse map chính xác)
+    if _PILImage is not None and (raw.ndim == 2 or (raw.ndim == 3 and raw.shape[2] == 3)) and h >= 2 and w >= 2:
+        try:
+            cxp = cx + 0.5
+            cyp = cy + 0.5
+            coeffs = (
+                cos_a,
+                sin_a,
+                cxp - cos_a * cxp - sin_a * cyp,
+                -sin_a,
+                cos_a,
+                cyp + sin_a * cxp - cos_a * cyp,
+            )
+            fill_f = float(gia_tri_nen)
+            if raw.dtype == np.uint8:
+                fill_i = max(0, min(255, int(round(fill_f))))
+                if raw.ndim == 2:
+                    im = _PILImage.fromarray(np.ascontiguousarray(raw), mode="L")
+                    rot = im.transform(
+                        (w, h),
+                        _PILImage.Transform.AFFINE,
+                        coeffs,
+                        resample=_PILImage.Resampling.BILINEAR,
+                        fillcolor=fill_i,
+                    )
+                    return np.asarray(rot, dtype=np.float32)
+                im = _PILImage.fromarray(np.ascontiguousarray(raw), mode="RGB")
+                rot = im.transform(
+                    (w, h),
+                    _PILImage.Transform.AFFINE,
+                    coeffs,
+                    resample=_PILImage.Resampling.BILINEAR,
+                    fillcolor=(fill_i, fill_i, fill_i),
+                )
+                return np.asarray(rot, dtype=np.float32)
+            if raw.ndim == 2:
+                im_f = _PILImage.fromarray(np.ascontiguousarray(raw, dtype=np.float32), mode="F")
+                rot_f = im_f.transform(
+                    (w, h),
+                    _PILImage.Transform.AFFINE,
+                    coeffs,
+                    resample=_PILImage.Resampling.BILINEAR,
+                    fillcolor=fill_f,
+                )
+                return np.asarray(rot_f, dtype=np.float32)
+            if raw.ndim == 3 and raw.shape[2] <= 4:
+                out_f = np.empty((h, w, raw.shape[2]), dtype=np.float32)
+                for ch in range(raw.shape[2]):
+                    im_c = _PILImage.fromarray(np.ascontiguousarray(raw[:, :, ch], dtype=np.float32), mode="F")
+                    rot_c = im_c.transform(
+                        (w, h),
+                        _PILImage.Transform.AFFINE,
+                        coeffs,
+                        resample=_PILImage.Resampling.BILINEAR,
+                        fillcolor=fill_f,
+                    )
+                    out_f[:, :, ch] = np.asarray(rot_c, dtype=np.float32)
+                return out_f
+        except Exception:
+            pass
+
+    arr = np.asarray(raw, dtype=np.float32)
+    cos_f = np.float32(cos_a)
+    sin_f = np.float32(sin_a)
+    cy_f = np.float32(cy)
+    cx_f = np.float32(cx)
+
+    dy = (np.arange(h, dtype=np.float32) - cy_f)[:, None]
+    dx = (np.arange(w, dtype=np.float32) - cx_f)[None, :]
+    src_x = cos_f * dx + sin_f * dy + cx_f
+    src_y = (-sin_f) * dx + cos_f * dy + cy_f
 
     x0 = np.floor(src_x).astype(np.int32)
     y0 = np.floor(src_y).astype(np.int32)
-    x1 = x0 + 1
-    y1 = y0 + 1
-    wx = src_x - x0
-    wy = src_y - y0
+    valid = (x0 >= 0) & (x0 < w - 1) & (y0 >= 0) & (y0 < h - 1)
 
-    valid = (x0 >= 0) & (x1 < w) & (y0 >= 0) & (y1 < h)
-    x0c = np.clip(x0, 0, w - 1)
-    x1c = np.clip(x1, 0, w - 1)
-    y0c = np.clip(y0, 0, h - 1)
-    y1c = np.clip(y1, 0, h - 1)
-
-    if arr.ndim == 2:
-        val = (
-            arr[y0c, x0c] * (1.0 - wx) * (1.0 - wy)
-            + arr[y0c, x1c] * wx * (1.0 - wy)
-            + arr[y1c, x0c] * (1.0 - wx) * wy
-            + arr[y1c, x1c] * wx * wy
-        )
-        out = np.full((h, w), float(gia_tri_nen), dtype=np.float32)
-        out[valid] = val[valid]
+    out = np.full(arr.shape, np.float32(gia_tri_nen), dtype=np.float32)
+    if not np.any(valid):
         return out
 
-    out3 = np.full(arr.shape, float(gia_tri_nen), dtype=np.float32)
-    wx3 = wx[..., None]
-    wy3 = wy[..., None]
-    val3 = (
-        arr[y0c, x0c] * (1.0 - wx3) * (1.0 - wy3)
-        + arr[y0c, x1c] * wx3 * (1.0 - wy3)
-        + arr[y1c, x0c] * (1.0 - wx3) * wy3
-        + arr[y1c, x1c] * wx3 * wy3
-    )
-    out3[valid] = val3[valid]
-    return out3
+    vx0 = x0[valid]
+    vy0 = y0[valid]
+    wx = src_x[valid] - vx0
+    wy = src_y[valid] - vy0
+    one = np.float32(1.0)
+    iwx = one - wx
+    iwy = one - wy
+    base_idx = vy0 * np.int32(w) + vx0
+
+    if arr.ndim == 2:
+        flat = np.ascontiguousarray(arr).ravel()
+        top = flat[base_idx] * iwx + flat[base_idx + 1] * wx
+        bot = flat[base_idx + w] * iwx + flat[base_idx + w + 1] * wx
+        out[valid] = top * iwy + bot * wy
+        return out
+
+    flat3 = np.ascontiguousarray(arr).reshape(-1, arr.shape[2])
+    wx3 = wx[:, None]
+    wy3 = wy[:, None]
+    iwx3 = iwx[:, None]
+    iwy3 = iwy[:, None]
+    top3 = flat3[base_idx] * iwx3 + flat3[base_idx + 1] * wx3
+    bot3 = flat3[base_idx + w] * iwx3 + flat3[base_idx + w + 1] * wx3
+    out[valid] = top3 * iwy3 + bot3 * wy3
+    return out
 
 
 def uoc_luong_goc_nghieng_va_xoay_thang(
@@ -303,24 +432,198 @@ def uoc_luong_goc_nghieng_va_xoay_thang(
     goc_toi_da: float = 12.0,
     buoc: float = 0.5,
 ) -> Tuple[np.ndarray, float]:
-    """Ước lượng góc nghiêng trang scan bằng cực đại phương sai chiếu ngang và xoay thẳng ảnh."""
-    gray = chuyen_anh_xam(anh)
-    mask, _ = nhi_phan_otsu(gray, nen_sang=True)
-    # Giảm độ phân giải nếu ảnh lớn để quét góc nhanh dưới 30ms trên CPU
-    scale = max(1, int(max(mask.shape) // 240))
-    small = mask[::scale, ::scale].astype(np.float32)
+    """Ước lượng góc nghiêng trang scan bằng chiếu tọa độ tiền cảnh đa phân giải (coarse-to-fine) và xoay thẳng."""
+    arr = np.asarray(anh)
+    if arr.size == 0 or arr.ndim < 2 or arr.shape[0] < 4 or arr.shape[1] < 4:
+        return arr.copy(), 0.0
 
-    best_angle = 0.0
-    best_score = -1.0
-    n_steps = int(round((2.0 * abs(goc_toi_da)) / max(0.1, float(buoc)))) + 1
-    angles = np.linspace(-abs(goc_toi_da), abs(goc_toi_da), n_steps)
-    for ang in angles:
-        rot = xoay_anh_song_tuyen(small, float(ang), gia_tri_nen=0.0)
-        row_proj = np.sum(rot > 0.5, axis=1, dtype=np.float64)
-        score = float(np.var(row_proj))
-        if score > best_score:
-            best_score = score
-            best_angle = float(ang)
+    h, w = arr.shape[:2]
+    # Gộp trung bình khối (block-mean pooling) về cạnh lớn nhất <= 224 trước khi nhị phân hóa
+    # giúp chống răng cưa nét chữ mảnh và loại bỏ chi phí Otsu toàn độ phân giải trên ảnh scan A4 300-DPI.
+    scale = max(1, math.ceil(max(h, w) / 224.0))
+    if scale > 1:
+        sh = h // scale
+        sw = w // scale
+        if sh >= 4 and sw >= 4:
+            inv_area = np.float32(1.0 / float(scale * scale))
+            small_gray: Optional[np.ndarray] = None
+            if _PILImage is not None and arr.dtype == np.uint8 and (
+                arr.ndim == 2 or (arr.ndim == 3 and arr.shape[2] == 3)
+            ):
+                try:
+                    crop_u8 = arr[: sh * scale, : sw * scale]
+                    if not crop_u8.flags.c_contiguous:
+                        crop_u8 = np.ascontiguousarray(crop_u8)
+                    if arr.ndim == 3:
+                        im_small = (
+                            _PILImage.fromarray(crop_u8, mode="RGB")
+                            .resize((sw, sh), resample=_PILImage.Resampling.BOX)
+                            .convert("L")
+                        )
+                    else:
+                        im_small = _PILImage.fromarray(crop_u8, mode="L").resize(
+                            (sw, sh), resample=_PILImage.Resampling.BOX
+                        )
+                    small_gray = np.asarray(im_small, dtype=np.float32)
+                except Exception:
+                    small_gray = None
+
+            if small_gray is not None:
+                pass
+            elif arr.ndim == 3 and arr.shape[2] >= 3:
+                crop = arr[: sh * scale, : sw * scale, :3]
+                if scale == 2:
+                    b_rgb = (
+                        crop[0::2, 0::2].astype(np.float32)
+                        + crop[0::2, 1::2]
+                        + crop[1::2, 0::2]
+                        + crop[1::2, 1::2]
+                    ) * inv_area
+                else:
+                    b_rgb = (
+                        crop.reshape(sh, scale, sw, scale, 3)
+                        .sum(axis=3, dtype=np.float32)
+                        .sum(axis=1, dtype=np.float32)
+                        * inv_area
+                    )
+                small_gray = (0.299 * b_rgb[..., 0] + 0.587 * b_rgb[..., 1] + 0.114 * b_rgb[..., 2]).astype(
+                    np.float32
+                )
+            else:
+                if arr.ndim == 2 and arr.dtype == np.uint8:
+                    crop2_u8 = arr[: sh * scale, : sw * scale]
+                    if scale == 2:
+                        small_gray = (
+                            crop2_u8[0::2, 0::2].astype(np.float32)
+                            + crop2_u8[0::2, 1::2]
+                            + crop2_u8[1::2, 0::2]
+                            + crop2_u8[1::2, 1::2]
+                        ) * inv_area
+                    else:
+                        small_gray = (
+                            crop2_u8.reshape(sh, scale, sw, scale)
+                            .sum(axis=3, dtype=np.uint32)
+                            .sum(axis=1, dtype=np.uint32)
+                            .astype(np.float32)
+                            * inv_area
+                        )
+                else:
+                    gray = chuyen_anh_xam(arr)
+                    crop2 = gray[: sh * scale, : sw * scale]
+                    if scale == 2:
+                        small_gray = (
+                            crop2[0::2, 0::2] + crop2[0::2, 1::2] + crop2[1::2, 0::2] + crop2[1::2, 1::2]
+                        ) * inv_area
+                    else:
+                        small_gray = (
+                            crop2.reshape(sh, scale, sw, scale)
+                            .sum(axis=3, dtype=np.float32)
+                            .sum(axis=1, dtype=np.float32)
+                            * inv_area
+                        )
+        else:
+            small_gray = chuyen_anh_xam(arr)
+    else:
+        small_gray = chuyen_anh_xam(arr)
+    sh, sw = small_gray.shape
+
+    small_mask, _ = nhi_phan_otsu(small_gray, nen_sang=True)
+    fg_ratio = float(np.mean(small_mask))
+    uneven_lighting = fg_ratio < 0.005 or fg_ratio > 0.45
+    if not uneven_lighting and sh >= 8 and sw >= 8:
+        # Đánh giá độ lệch nền giữa 4 góc phần tư và vùng tâm trên lưới rút gọn để phát hiện bóng đổ cực nhanh
+        sg_sub = small_gray[::2, ::2]
+        qh, qw = max(1, sg_sub.shape[0] // 2), max(1, sg_sub.shape[1] // 2)
+        quad_bg = (
+            float(np.median(sg_sub[:qh, :qw])),
+            float(np.median(sg_sub[:qh, qw:])),
+            float(np.median(sg_sub[qh:, :qw])),
+            float(np.median(sg_sub[qh:, qw:])),
+        )
+        ch0, ch1 = sg_sub.shape[0] // 4, max(sg_sub.shape[0] // 4 + 1, (3 * sg_sub.shape[0]) // 4)
+        cw0, cw1 = sg_sub.shape[1] // 4, max(sg_sub.shape[1] // 4 + 1, (3 * sg_sub.shape[1]) // 4)
+        center_bg = float(np.median(sg_sub[ch0:ch1, cw0:cw1]))
+        q_var = float(np.var(quad_bg))
+        q_span = max(quad_bg) - min(quad_bg)
+        if q_var >= 49.0 or q_span >= 16.0 or abs(center_bg - (sum(quad_bg) * 0.25)) >= 12.0:
+            uneven_lighting = True
+    if uneven_lighting:
+        adapt_mask = nhi_phan_thich_nghi(small_gray, kich_thuoc_cua_so=15, hang_so_c=8.0, nen_sang=True)
+        if int(np.sum(adapt_mask)) >= 20:
+            small_mask = adapt_mask
+
+    ys, xs = np.nonzero(small_mask)
+    if ys.size < 8:
+        return arr.copy(), 0.0
+
+    cy = (sh - 1) / 2.0
+    cx = (sw - 1) / 2.0
+    dy = ys.astype(np.float32) - np.float32(cy)
+    dx = xs.astype(np.float32) - np.float32(cx)
+    n_bins = int(math.ceil(math.hypot(sh, sw))) + 8
+    offset_half = np.float32(n_bins / 2.0 + 0.5)
+
+    mean_sq = (float(ys.size) / float(n_bins)) ** 2
+    inv_bins = 1.0 / float(n_bins)
+
+    def _score_angle(ang_deg: float) -> float:
+        # Khớp chính xác phép xoay thuận tương ứng với inverse map của `xoay_anh_song_tuyen`:
+        # src_x = cos*dx_out + sin*dy_out, src_y = -sin*dx_out + cos*dy_out
+        # => dy_out = sin*dx_src + cos*dy_src
+        rad = math.radians(ang_deg)
+        sin_a = np.float32(math.sin(rad))
+        cos_a = np.float32(math.cos(rad))
+        ry = (sin_a * dx + cos_a * dy + offset_half).astype(np.int32)
+        np.clip(ry, 0, n_bins - 1, out=ry)
+        counts = np.bincount(ry, minlength=n_bins)
+        return float(np.dot(counts, counts)) * inv_bins - mean_sq
+
+    max_ang = abs(float(goc_toi_da))
+    fine_step = max(0.1, float(buoc))
+    if max_ang < 1e-6:
+        best_angle = 0.0
+    else:
+        coarse_step = max(fine_step, 2.0)
+        n_coarse = max(2, int(round((2.0 * max_ang) / coarse_step)) + 1)
+        coarse_angles = np.linspace(-max_ang, max_ang, n_coarse)
+
+        evaluated: Dict[float, float] = {}
+        coarse_scored: List[Tuple[float, float]] = []
+        for ang in coarse_angles:
+            a = round(float(ang), 4)
+            sc = _score_angle(a)
+            evaluated[a] = sc
+            coarse_scored.append((sc, a))
+
+        coarse_scored.sort(key=lambda item: item[0], reverse=True)
+        top_peaks: List[float] = [coarse_scored[0][1]]
+        for _, cand_a in coarse_scored[1:]:
+            if abs(cand_a - top_peaks[0]) >= coarse_step * 0.9:
+                top_peaks.append(cand_a)
+                break
+        if len(top_peaks) < 2 and len(coarse_scored) >= 2:
+            top_peaks.append(coarse_scored[1][1])
+
+        n_fine_full = max(2, int(round((2.0 * max_ang) / fine_step)) + 1)
+        fine_grid = np.linspace(-max_ang, max_ang, n_fine_full)
+        half_win = max(2.5, coarse_step * 1.5)
+
+        best_score, best_angle = coarse_scored[0]
+        for peak in top_peaks:
+            lo = max(-max_ang, peak - half_win)
+            hi = min(max_ang, peak + half_win)
+            sub_angles = fine_grid[(fine_grid >= lo - 1e-6) & (fine_grid <= hi + 1e-6)]
+            for ang in sub_angles:
+                a = round(float(ang), 4)
+                cached_sc = evaluated.get(a)
+                if cached_sc is None:
+                    sc = _score_angle(a)
+                    evaluated[a] = sc
+                else:
+                    sc = cached_sc
+                if sc > best_score:
+                    best_score = sc
+                    best_angle = a
 
     straightened = xoay_anh_song_tuyen(anh, best_angle, gia_tri_nen=255.0)
     return straightened, round(best_angle, 2)
@@ -528,6 +831,7 @@ def tim_bo_cuc_tai_lieu_bfs(
                 dien_tich_toi_thieu=max(16, dien_tich_toi_thieu),
                 nhan_mac_dinh="red_stamp",
             )
+            stamp_boxes = _gop_khung_chong_lap(stamp_boxes, le_px=4)
         if np.any(m_blue):
             _, sig_boxes = tim_thanh_phan_lien_thong_bfs(
                 gian_no_nhi_phan(m_blue, 3, 5),
@@ -535,6 +839,7 @@ def tim_bo_cuc_tai_lieu_bfs(
                 dien_tich_toi_thieu=max(16, dien_tich_toi_thieu),
                 nhan_mac_dinh="blue_signature",
             )
+            sig_boxes = _gop_khung_chong_lap(sig_boxes, le_px=4)
 
     # Nhị phân thích nghi + giãn nở ngang để gom chữ thành dòng
     fg_mask = nhi_phan_thich_nghi(gray, kich_thuoc_cua_so=15, hang_so_c=10.0, nen_sang=True)

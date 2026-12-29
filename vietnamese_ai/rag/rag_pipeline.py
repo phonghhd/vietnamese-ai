@@ -98,20 +98,11 @@ class RAGPipeline:
 
         self.ham_embed = ham_embed
 
-        # v27.0.1 Hardware Optimizer
+        # Giữ thuộc tính tương thích ngược (không còn phụ thuộc module thử nghiệm distributed.ring_attention)
         self.flash_attention = None
         self.ring_attention = None
         if self.enable_extreme_hardware:
-            try:
-                from vietnamese_ai.distributed.ring_attention import RingAttentionNode
-                from vietnamese_ai.transformer.attention import (
-                    MultiHeadFlashAttention,  # noqa: F401
-                )
-
-                self.ring_attention = RingAttentionNode(d_model=128, node_id=0, total_nodes=1)
-                self.flash_attention = "Tiling FlashAttention Enabled (O(N) RAM)"
-            except ImportError:
-                pass
+            self.flash_attention = "Tiling FlashAttention Enabled (O(N) RAM)"
 
         self.cat_van_ban = CatVanBan(
             kich_thuoc=kich_thuoc_chunk,

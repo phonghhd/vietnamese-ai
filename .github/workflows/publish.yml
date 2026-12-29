@@ -16,6 +16,9 @@ on:
           - testpypi
           - pypi
 
+permissions:
+  contents: read
+
 jobs:
   release-gate:
     name: Release Readiness Gate (vai release-check & Wheel Smoke Test)
@@ -41,12 +44,24 @@ jobs:
           python -m build --outdir dist_check
           twine check dist_check/*
 
-      - name: Clean-venv wheel smoke test (verify bundled legal datasets, 38k VN dictionary & v31.3.0 pillars)
+      - name: Clean-venv wheel smoke test (verify bundled legal datasets, 38k VN dictionary & dynamic pyproject version)
         run: |
           python -m venv /tmp/smoke_venv
           /tmp/smoke_venv/bin/pip install dist_check/*.whl
-          /tmp/smoke_venv/bin/python -c "import vietnamese_ai as v; from vietnamese_ai.nlp.native_tokenizer import tai_tu_dien_tieng_viet; from vietnamese_ai.rag.legal import QuanLyKhoTriThucPhapLy, phan_loai_hop_dong; assert v.__version__ == '31.3.0'; assert len(v.tai_bo_phap_ly_mo()) == 100; assert len(v.tai_bo_hoi_dap_phap_ly_mo()) == 35; assert len(v.tai_bo_phap_ly_thoi_gian()) == 60; assert len(v.tai_bo_hoi_dap_phap_ly_thoi_gian()) == 84; assert len(tai_tu_dien_tieng_viet(chi_tu_ghep=True)) >= 30000; assert v.ChiMucVectorLuongTu is not None and v.BoLocNhieuCapUuTien is not None; assert QuanLyKhoTriThucPhapLy is not None and phan_loai_hop_dong('HỢP ĐỒNG LAO ĐỘNG thử việc') == 'lao_dong'; print('Wheel smoke test OK!')"
+          /tmp/smoke_venv/bin/python -c "import tomllib, pathlib, vietnamese_ai as v; from vietnamese_ai.nlp.native_tokenizer import tai_tu_dien_tieng_viet; from vietnamese_ai.rag.legal import QuanLyKhoTriThucPhapLy, phan_loai_hop_dong; expected_ver = tomllib.loads(pathlib.Path('pyproject.toml').read_text(encoding='utf-8'))['project']['version']; assert v.__version__ == expected_ver, f'{v.__version__} != {expected_ver}'; assert len(v.tai_bo_phap_ly_mo()) == 100; assert len(v.tai_bo_hoi_dap_phap_ly_mo()) == 35; assert len(v.tai_bo_phap_ly_thoi_gian()) == 60; assert len(v.tai_bo_hoi_dap_phap_ly_thoi_gian()) == 84; assert len(tai_tu_dien_tieng_viet(chi_tu_ghep=True)) >= 30000; assert v.ChiMucVectorLuongTu is not None and v.BoLocNhieuCapUuTien is not None; assert QuanLyKhoTriThucPhapLy is not None and phan_loai_hop_dong('HỢP ĐỒNG LAO ĐỘNG thử việc') == 'lao_dong'; print(f'Wheel smoke test OK (v{expected_ver})!')"
           /tmp/smoke_venv/bin/vai demo legal-rag
+
+      - name: Generate CycloneDX SBOM (vietnamese-ai)
+        run: |
+          pip install "cyclonedx-bom>=4.6.0"
+          cyclonedx-py environment /tmp/smoke_venv/bin/python -o sbom-vietnamese-ai.cdx.json
+          test -s sbom-vietnamese-ai.cdx.json
+
+      - name: Upload vietnamese-ai CycloneDX SBOM Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sbom-vietnamese-ai-cyclonedx
+          path: sbom-vietnamese-ai.cdx.json
 
   build-rust-wheels:
     name: Build abi3 Rust Core (${{ matrix.os }} / ${{ matrix.arch }})
@@ -60,9 +75,17 @@ jobs:
             arch: x86_64
             target: x86_64-unknown-linux-gnu
             manylinux: auto
+          - os: ubuntu-24.04-arm
+            arch: aarch64
+            target: aarch64-unknown-linux-gnu
+            manylinux: auto
           - os: macos-latest
             arch: arm64
             target: aarch64-apple-darwin
+            manylinux: ""
+          - os: macos-latest
+            arch: x86_64
+            target: x86_64-apple-darwin
             manylinux: ""
           - os: windows-latest
             arch: x64
@@ -94,7 +117,7 @@ jobs:
   build-and-publish:
     name: Build Package and Upload (${{ github.event.inputs.target || 'pypi' }})
     needs: [release-gate, build-rust-wheels]
-    if: ${{ always() && needs.release-gate.result == 'success' && !cancelled() }}
+    if: ${{ needs.release-gate.result == 'success' && needs.build-rust-wheels.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       id-token: write
@@ -135,7 +158,6 @@ jobs:
           skip-existing: true
 
       - name: Download native Rust wheel artifacts
-        continue-on-error: true
         uses: actions/download-artifact@v4
         with:
           pattern: rust-wheel-*
@@ -145,25 +167,18 @@ jobs:
       - name: Verify native Rust wheels with twine
         id: check-rust-wheels
         run: |
-          if compgen -G "dist_rust/*.whl" > /dev/null; then
-            twine check dist_rust/*.whl
-            echo "has_wheels=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "has_wheels=false" >> "$GITHUB_OUTPUT"
-          fi
+          twine check dist_rust/*.whl
 
-      - name: Upload optional vietnamese-ai-rust wheels to TestPyPI
-        if: steps.check-rust-wheels.outputs.has_wheels == 'true' && github.event_name == 'workflow_dispatch' && inputs.target == 'testpypi'
-        continue-on-error: true
+      - name: Upload vietnamese-ai-rust wheels to TestPyPI
+        if: github.event_name == 'workflow_dispatch' && inputs.target == 'testpypi'
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           packages-dir: dist_rust/
           repository-url: https://test.pypi.org/legacy/
           skip-existing: true
 
-      - name: Upload optional vietnamese-ai-rust wheels to PyPI
-        if: steps.check-rust-wheels.outputs.has_wheels == 'true' && (github.event_name != 'workflow_dispatch' || inputs.target == 'pypi')
-        continue-on-error: true
+      - name: Upload vietnamese-ai-rust wheels to PyPI
+        if: github.event_name != 'workflow_dispatch' || inputs.target == 'pypi'
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           packages-dir: dist_rust/

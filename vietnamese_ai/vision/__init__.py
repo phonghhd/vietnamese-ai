@@ -54,19 +54,24 @@ from vietnamese_ai.vision.image_ops import (
     uoc_luong_goc_nghieng_va_xoay_thang,
     xoay_anh_song_tuyen,
 )
-from vietnamese_ai.vision.ocr import TrichXuatVanBanAnh
+from vietnamese_ai.vision.ocr import BoNhanDienChuVietONNX, TrichXuatVanBanAnh, VietOCRONNXEngine
 from vietnamese_ai.vision.vlm import MoHinhThiGiacNgonNgu, VietnameseVLM
 
 _LAZY_MULTIMODAL = {
     "KhoDaPhuongThucVAIDB": ("vietnamese_ai.rag.multimodal.vaidb_multimodal", "KhoDaPhuongThucVAIDB"),
     "MultimodalVAIDBStore": ("vietnamese_ai.rag.multimodal.vaidb_multimodal", "MultimodalVAIDBStore"),
     "nhung_mang_anh_512": ("vietnamese_ai.rag.multimodal.vaidb_multimodal", "nhung_mang_anh_512"),
+    "BoChuanDoThiGiacViDoc": ("vietnamese_ai.vision.benchmark", "BoChuanDoThiGiacViDoc"),
+    "ViDocVisionBenchmark": ("vietnamese_ai.vision.benchmark", "ViDocVisionBenchmark"),
+    "tinh_cer_wer": ("vietnamese_ai.vision.benchmark", "tinh_cer_wer"),
 }
 __getattr__ = tao_lazy_getattr(__name__, _LAZY_MULTIMODAL, globals())
 
 __all__ = [
     "PhanLoaiHinhAnh",
     "TrichXuatVanBanAnh",
+    "BoNhanDienChuVietONNX",
+    "VietOCRONNXEngine",
     "MoHinhThiGiacNgonNgu",
     "VietnameseVLM",
     # Stage 1: Pure-NumPy Image Processing + BFS/DFS
@@ -122,4 +127,8 @@ __all__ = [
     "KhoDaPhuongThucVAIDB",
     "MultimodalVAIDBStore",
     "nhung_mang_anh_512",
+    # Mốc 4: ViDoc-Vision Benchmark v1
+    "BoChuanDoThiGiacViDoc",
+    "ViDocVisionBenchmark",
+    "tinh_cer_wer",
 ]

@@ -11,10 +11,12 @@ from __future__ import annotations
 
 import ctypes
 import hashlib
+import ipaddress
 import json
 import os
 import platform
 import shutil
+import socket
 import subprocess
 import sys
 import urllib.error
@@ -27,6 +29,140 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 from vietnamese_ai.utils.feature_status import TrangThaiTinhNang, gan_nhan_tinh_nang
 from vietnamese_ai.utils.io_utils import LuuTai
 from vietnamese_ai.utils.logger import Logger
+
+_BLOCKED_SSRF_HOSTS = {
+    "localhost",
+    "localhost.localdomain",
+    "metadata.google.internal",
+    "metadata.goog",
+    "metadata",
+    "instance-data",
+}
+
+
+def _la_ten_mien_hf_tin_cay(hostname: Optional[str]) -> bool:
+    """Chỉ cho phép gửi HF_TOKEN tới đúng tên miền Hugging Face hợp lệ (chống rò rỉ qua subdomain giả mạo)."""
+    host = (hostname or "").strip().lower().rstrip(".")
+    return host in {"huggingface.co", "hf.co"} or host.endswith(".huggingface.co")
+
+
+def _la_ip_cong_khai_an_toan(ip_obj: Union[ipaddress.IPv4Address, ipaddress.IPv6Address]) -> bool:
+    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+        ip_obj = ip_obj.ipv4_mapped
+    if (
+        ip_obj.is_private
+        or ip_obj.is_loopback
+        or ip_obj.is_link_local
+        or ip_obj.is_multicast
+        or ip_obj.is_reserved
+        or ip_obj.is_unspecified
+    ):
+        return False
+    # Block Carrier-Grade NAT 100.64.0.0/10 (includes Alibaba metadata 100.100.100.200)
+    if isinstance(ip_obj, ipaddress.IPv4Address) and ip_obj in ipaddress.IPv4Network("100.64.0.0/10"):
+        return False
+    return True
+
+
+def _phan_tich_ip_tu_host(host: str) -> Optional[Union[ipaddress.IPv4Address, ipaddress.IPv6Address]]:
+    h = host.strip().strip("[]")
+    try:
+        return ipaddress.ip_address(h)
+    except ValueError:
+        pass
+    # Handle integer / hex / octal IPv4 encodings (e.g. 2130706433, 0x7f000001)
+    if h and (h.isdigit() or h.lower().startswith("0x") or h.startswith("0")):
+        try:
+            if h.lower().startswith("0x"):
+                val = int(h, 16)
+            elif h.startswith("0") and len(h) > 1 and all(c in "01234567" for c in h):
+                val = int(h, 8)
+            else:
+                val = int(h, 10)
+            if 0 <= val <= 0xFFFFFFFF:
+                return ipaddress.IPv4Address(val)
+        except ValueError:
+            pass
+    # Handle dotted octal/hex octets (e.g. 0177.0.0.1, 0x7f.0.0.1)
+    parts = h.split(".")
+    if len(parts) == 4:
+        try:
+            octets: List[int] = []
+            for p in parts:
+                if not p:
+                    return None
+                if p.lower().startswith("0x"):
+                    v = int(p, 16)
+                elif p.startswith("0") and len(p) > 1 and all(c in "01234567" for c in p):
+                    v = int(p, 8)
+                else:
+                    v = int(p, 10)
+                if not (0 <= v <= 255):
+                    return None
+                octets.append(v)
+            return ipaddress.IPv4Address(bytes(octets))
+        except ValueError:
+            pass
+    return None
+
+
+def _kiem_tra_url_tai_an_toan(url: str, allow_private_url: bool = False) -> urllib.parse.ParseResult:
+    """Xác thực URL tải mô hình chống SSRF (chặn loopback/private/link-local/metadata IP trừ khi bật opt-in)."""
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme not in ("http", "https"):
+        raise ValueError(f"Giao thức URL không được phép: {parsed.scheme}")
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not host:
+        raise ValueError("URL tải mô hình thiếu tên máy chủ (hostname).")
+    if allow_private_url:
+        return parsed
+    if host in _BLOCKED_SSRF_HOSTS or host.endswith(".localhost") or host.endswith(".local") or host.endswith(".internal"):
+        raise ValueError(f"Chặn SSRF: Không được phép tải mô hình từ máy chủ nội bộ '{host}'.")
+    literal_ip = _phan_tich_ip_tu_host(host)
+    if literal_ip is not None:
+        if not _la_ip_cong_khai_an_toan(literal_ip):
+            raise ValueError(
+                f"Chặn SSRF: Địa chỉ IP nội bộ/loopback/link-local không được phép tải mô hình ({literal_ip})."
+            )
+        return parsed
+    try:
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        infos = socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
+    except OSError:
+        infos = []
+    for info in infos:
+        sockaddr = info[4]
+        if not sockaddr:
+            continue
+        try:
+            resolved_ip = ipaddress.ip_address(str(sockaddr[0]).split("%")[0])
+        except ValueError:
+            continue
+        if not _la_ip_cong_khai_an_toan(resolved_ip):
+            raise ValueError(
+                f"Chặn SSRF: Tên miền '{host}' phân giải tới địa chỉ nội bộ bị cấm ({resolved_ip})."
+            )
+    return parsed
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Kiểm tra lại SSRF trên mọi đích chuyển hướng và gỡ Authorization khi rời tên miền Hugging Face."""
+
+    def __init__(self, allow_private_url: bool = False) -> None:
+        super().__init__()
+        self._allow_private_url = allow_private_url
+
+    def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> Any:
+        parsed_new = _kiem_tra_url_tai_an_toan(newurl, allow_private_url=self._allow_private_url)
+        new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new_req is not None and not _la_ten_mien_hf_tin_cay(parsed_new.hostname):
+            for hdr_name in list(new_req.headers.keys()):
+                if hdr_name.lower() == "authorization":
+                    del new_req.headers[hdr_name]
+            for hdr_name in list(getattr(new_req, "unredirected_hdrs", {}).keys()):
+                if hdr_name.lower() == "authorization":
+                    del new_req.unredirected_hdrs[hdr_name]
+        return new_req
 
 
 @dataclass
@@ -243,6 +379,105 @@ DANH_MUC_MO_HINH_ONNX_VIET: Dict[str, ThongTinMoHinhONNX] = {
     ),
 }
 
+
+@dataclass
+class ThongTinMoHinhThiGiacONNX:
+    """Siêu dữ liệu chuẩn (kèm SHA-256 cố định) cho mô hình Thị giác Máy tính Edge ONNX (Zero-GPU)."""
+
+    ma_mo_hinh: str
+    ten_hien_thi: str
+    loai: str
+    url: str
+    ten_tep: str
+    sha256: str
+    kich_thuoc_dau_vao: Tuple[int, int]
+    dung_luong_mb: float
+    ram_toi_thieu_gb: float
+    mo_ta: str
+    tep_phu: List[Dict[str, str]] = field(default_factory=list)
+
+    def to_dict(self) -> Dict[str, Any]:
+        """Chuyển thông tin mô hình Vision ONNX sang dict thuần JSON."""
+        d = asdict(self)
+        d["kich_thuoc_dau_vao"] = list(self.kich_thuoc_dau_vao)
+        return d
+
+
+DANH_MUC_MO_HINH_THI_GIAC_ONNX: Dict[str, ThongTinMoHinhThiGiacONNX] = {
+    "yunet-face": ThongTinMoHinhThiGiacONNX(
+        ma_mo_hinh="yunet-face",
+        ten_hien_thi="YuNet 2023Mar ONNX (Phát hiện khuôn mặt 5 điểm mốc — Siêu nhẹ 227 KB)",
+        loai="face_yunet",
+        url="https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx",
+        ten_tep="face_detection_yunet_2023mar.onnx",
+        sha256="8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4",
+        kich_thuoc_dau_vao=(640, 640),
+        dung_luong_mb=0.22,
+        ram_toi_thieu_gb=0.2,
+        mo_ta="Mô hình YuNet chính thức từ OpenCV Zoo (Apache/MIT), chạy ~5 ms trên CPU không cần GPU, tương thích trực tiếp `BoPhatHienKhuonMat` & `ChePIIHinhAnh`.",
+    ),
+    "yunet-face-int8": ThongTinMoHinhThiGiacONNX(
+        ma_mo_hinh="yunet-face-int8",
+        ten_hien_thi="YuNet 2023Mar INT8 ONNX (Siêu gọn 100 KB cho thiết bị Edge/IoT)",
+        loai="face_yunet",
+        url="https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/face_detection_yunet_2023mar_int8.onnx",
+        ten_tep="face_detection_yunet_2023mar_int8.onnx",
+        sha256="321aa5a6afabf7ecc46a3d06bfab2b579dc96eb5c3be7edd365fa04502ad9294",
+        kich_thuoc_dau_vao=(640, 640),
+        dung_luong_mb=0.10,
+        ram_toi_thieu_gb=0.1,
+        mo_ta="Biến thể lượng tử hóa INT8 100 KB của YuNet cho CPU yếu / thiết bị nhúng không GPU.",
+    ),
+    "scrfd-2.5g": ThongTinMoHinhThiGiacONNX(
+        ma_mo_hinh="scrfd-2.5g",
+        ten_hien_thi="SCRFD-2.5G ONNX (Phát hiện khuôn mặt nghiêng/nhỏ độ chính xác cao, 5 landmarks)",
+        loai="face_scrfd",
+        url="https://huggingface.co/RuteNL/SCRFD-face-detection-ONNX/resolve/main/2.5g_bnkps.onnx",
+        ten_tep="scrfd_2.5g_bnkps.onnx",
+        sha256="3f1ac54e769cb5fd76eda11ac3c088eed78d1f51a935a839d04d49b0e770219e",
+        kich_thuoc_dau_vao=(640, 640),
+        dung_luong_mb=3.14,
+        ram_toi_thieu_gb=0.3,
+        mo_ta="Mô hình SCRFD-2.5G chuẩn InsightFace kèm 5 điểm mốc khuôn mặt, chính xác cao trên ảnh CCCD/đám đông.",
+    ),
+    "doclayout-yolo": ThongTinMoHinhThiGiacONNX(
+        ma_mo_hinh="doclayout-yolo",
+        ten_hien_thi="DocLayout-YOLO DocStructBench ONNX (Tách tiêu đề, bảng biểu, hình ảnh, công thức)",
+        loai="document_layout",
+        url="https://huggingface.co/wybxc/DocLayout-YOLO-DocStructBench-onnx/resolve/main/doclayout_yolo_docstructbench_imgsz1024.onnx",
+        ten_tep="doclayout_yolo_docstructbench_imgsz1024.onnx",
+        sha256="fece9af02f618b603ff7921ccec6861d13e7e1f9830e091dfb7e8ad9311e5b21",
+        kich_thuoc_dau_vao=(1024, 1024),
+        dung_luong_mb=71.83,
+        ram_toi_thieu_gb=1.0,
+        mo_ta="Phát hiện bố cục tài liệu 10 lớp (tiêu đề, bảng, hình, chú thích, công thức) chạy trực tiếp trên ONNX Runtime CPU qua `BoPhatHienVatTheONNX`.",
+    ),
+    "vietocr-onnx": ThongTinMoHinhThiGiacONNX(
+        ma_mo_hinh="vietocr-onnx",
+        ten_hien_thi="VietOCR VGG-Transformer ONNX (Nhận diện tiếng Việt đủ dấu 100% không cần PyTorch/Tesseract)",
+        loai="ocr_vn_onnx",
+        url="https://huggingface.co/lawrnsfeng/vietocr-onnx/resolve/main/encoder.onnx",
+        ten_tep="encoder.onnx",
+        sha256="57c94c49853fc3585a9e13fa71c802abb31d1c85110283a243ea70ececb5a3a1",
+        kich_thuoc_dau_vao=(32, 256),
+        dung_luong_mb=147.0,
+        ram_toi_thieu_gb=1.2,
+        mo_ta="Bộ đôi Encoder + Decoder ONNX cùng bộ ký tự tiếng Việt đầy đủ dấu (`vocab.json`), chạy OCR tiếng Việt thuần ONNX Runtime CPU.",
+        tep_phu=[
+            {
+                "ten_tep": "decoder.onnx",
+                "url": "https://huggingface.co/lawrnsfeng/vietocr-onnx/resolve/main/decoder.onnx",
+                "sha256": "b9aca187df2f8686338dd886b41000fabf85f28a8996a159959d865c6c8185df",
+            },
+            {
+                "ten_tep": "vocab.json",
+                "url": "https://huggingface.co/lawrnsfeng/vietocr-onnx/resolve/main/vocab.json",
+                "sha256": "b4ec9437ef82d952a65c101ea7ec6748a7168777c2d84cdb6a1bba7540bd163d",
+            },
+        ],
+    ),
+}
+
 _BI_DANH_LUONG_TU: Dict[str, str] = {
     "q3": "Q3_K_M",
     "q3_k_m": "Q3_K_M",
@@ -388,6 +623,7 @@ class QuanLyMoHinhEdge:
         self,
         thu_muc_luu: Optional[Union[str, Path]] = None,
         danh_muc_bo_sung: Optional[Dict[str, ThongTinMoHinhEdge]] = None,
+        allow_private_url: bool = False,
     ) -> None:
         goc_env = os.environ.get("VAI_MODELS_DIR")
         if thu_muc_luu is not None:
@@ -398,9 +634,11 @@ class QuanLyMoHinhEdge:
             self.thu_muc_luu = Path.home() / ".cache" / "vietnamese-ai" / "models"
         self.thu_muc_luu.mkdir(parents=True, exist_ok=True)
         self._tep_chi_muc = self.thu_muc_luu / "models_index.json"
+        self.allow_private_url = bool(allow_private_url)
         self.logger = Logger("EdgeModelHub")
         self.danh_muc: Dict[str, ThongTinMoHinhEdge] = dict(DANH_MUC_MO_HINH_VIET)
         self.danh_muc_onnx: Dict[str, ThongTinMoHinhONNX] = dict(DANH_MUC_MO_HINH_ONNX_VIET)
+        self.danh_muc_thi_giac: Dict[str, ThongTinMoHinhThiGiacONNX] = dict(DANH_MUC_MO_HINH_THI_GIAC_ONNX)
         if danh_muc_bo_sung:
             self.danh_muc.update(danh_muc_bo_sung)
 
@@ -668,20 +906,21 @@ class QuanLyMoHinhEdge:
         dich: Path,
         hf_token: Optional[str] = None,
         timeout_giay: float = 60.0,
+        allow_private_url: Optional[bool] = None,
     ) -> int:
         """Tải một tệp HTTP(S) an toàn về tệp tạm rồi di chuyển nguyên tử sang đường dẫn đích."""
-        parsed = urllib.parse.urlparse(url)
-        if parsed.scheme not in ("http", "https"):
-            raise ValueError(f"Giao thức URL không được phép: {parsed.scheme}")
+        effective_allow = self.allow_private_url if allow_private_url is None else bool(allow_private_url)
+        parsed = _kiem_tra_url_tai_an_toan(url, allow_private_url=effective_allow)
         headers: Dict[str, str] = {"User-Agent": "vietnamese-ai/31.3.0"}
         token = hf_token or os.environ.get("HF_TOKEN") or os.environ.get("HUGGINGFACE_HUB_TOKEN")
-        if token and "huggingface.co" in (parsed.netloc or ""):
+        if token and _la_ten_mien_hf_tin_cay(parsed.hostname):
             headers["Authorization"] = f"Bearer {token}"
         dich.parent.mkdir(parents=True, exist_ok=True)
         part = dich.with_suffix(dich.suffix + ".part")
         req = urllib.request.Request(url, headers=headers, method="GET")
+        opener = urllib.request.build_opener(_SafeRedirectHandler(allow_private_url=effective_allow))
         tong = 0
-        with urllib.request.urlopen(req, timeout=timeout_giay) as resp:
+        with opener.open(req, timeout=timeout_giay) as resp:
             with open(part, "wb") as out_f:
                 while True:
                     chunk = resp.read(262144)
@@ -699,6 +938,7 @@ class QuanLyMoHinhEdge:
         tai_lai: bool = False,
         hf_token: Optional[str] = None,
         timeout_giay: float = 60.0,
+        allow_private_url: Optional[bool] = None,
     ) -> Dict[str, Any]:
         """Tải bộ đôi tệp ONNX INT8 và `tokenizer.json` vào thư mục cục bộ cho `BoNhungONNXTiengViet` / `BoSapXepLaiONNXTiengViet`."""
         ma = ma_mo_hinh.strip().lower()
@@ -750,7 +990,10 @@ class QuanLyMoHinhEdge:
                 **ke_hoach,
             }
 
-        self._tai_tep_don_gian(url_tok, dich_tok, hf_token=hf_token, timeout_giay=timeout_giay)
+        tai_kw: Dict[str, Any] = {"hf_token": hf_token, "timeout_giay": timeout_giay}
+        if allow_private_url is not None:
+            tai_kw["allow_private_url"] = allow_private_url
+        self._tai_tep_don_gian(url_tok, dich_tok, **tai_kw)
         try:
             json.loads(dich_tok.read_text(encoding="utf-8"))
         except Exception as exc:
@@ -758,7 +1001,7 @@ class QuanLyMoHinhEdge:
                 dich_tok.unlink()
             raise ValueError(f"Tệp tokenizer.json tải về không hợp lệ JSON: {exc}") from exc
 
-        size_onnx = self._tai_tep_don_gian(url_onnx, dich_onnx, hf_token=hf_token, timeout_giay=timeout_giay)
+        size_onnx = self._tai_tep_don_gian(url_onnx, dich_onnx, **tai_kw)
         if size_onnx <= 0:
             if dich_onnx.exists():
                 dich_onnx.unlink()
@@ -793,6 +1036,196 @@ class QuanLyMoHinhEdge:
             **ke_hoach,
         }
 
+    def danh_sach_mo_hinh_thi_giac(self) -> List[Dict[str, Any]]:
+        """Liệt kê các preset Thị giác Máy tính Edge ONNX (YuNet, SCRFD, DocLayout-YOLO, VietOCR ONNX) cùng trạng thái tải."""
+        chi_muc = self._doc_chi_muc()
+        ket_qua: List[Dict[str, Any]] = []
+        for ma, info in self.danh_muc_thi_giac.items():
+            khoa = f"{ma}:ONNX"
+            item = chi_muc.get(khoa, {})
+            p_chinh = Path(item.get("duong_dan", "")) if item.get("duong_dan") else (self.thu_muc_luu / "vision" / ma / info.ten_tep)
+            phu_ok = all(
+                (p_chinh.parent / str(aux["ten_tep"])).is_file()
+                for aux in info.tep_phu
+            )
+            da_tai = p_chinh.is_file() and phu_ok
+            ket_qua.append(
+                {
+                    **info.to_dict(),
+                    "khoa_mo_hinh": khoa,
+                    "da_tai_cuc_bo": da_tai,
+                    "duong_dan": str(p_chinh) if da_tai else None,
+                    "thu_muc": str(p_chinh.parent) if da_tai else None,
+                    "hmac_hop_le": LuuTai.xac_thuc_file(str(p_chinh)) if da_tai else False,
+                }
+            )
+        return ket_qua
+
+    def tim_mo_hinh_thi_giac(self, ma_mo_hinh: str) -> Optional[Path]:
+        """Trả về đường dẫn tệp `.onnx` chính đã tải của một preset Vision ONNX nếu có sẵn cục bộ."""
+        ma = ma_mo_hinh.strip().lower()
+        if ma not in self.danh_muc_thi_giac:
+            return None
+        info = self.danh_muc_thi_giac[ma]
+        chi_muc = self._doc_chi_muc()
+        khoa = f"{ma}:ONNX"
+        cand = Path(chi_muc[khoa]["duong_dan"]) if khoa in chi_muc and chi_muc[khoa].get("duong_dan") else (
+            self.thu_muc_luu / "vision" / ma / info.ten_tep
+        )
+        if not cand.is_file():
+            return None
+        if not all((cand.parent / str(aux["ten_tep"])).is_file() for aux in info.tep_phu):
+            return None
+        return cand
+
+    def _tai_va_xac_minh_sha256(
+        self,
+        url: str,
+        dich: Path,
+        sha256_mong_doi: Optional[str],
+        *,
+        hf_token: Optional[str] = None,
+        timeout_giay: float = 120.0,
+        allow_private_url: Optional[bool] = None,
+    ) -> Tuple[int, str]:
+        """Tải tệp ONNX và đối chiếu nghiêm ngặt mã băm SHA-256 (xóa ngay nếu sai lệch — fail-closed)."""
+        tai_kw: Dict[str, Any] = {"hf_token": hf_token, "timeout_giay": timeout_giay}
+        if allow_private_url is not None:
+            tai_kw["allow_private_url"] = allow_private_url
+        size = self._tai_tep_don_gian(url, dich, **tai_kw)
+        if size <= 0 or not dich.is_file():
+            if dich.exists():
+                dich.unlink()
+            raise ValueError(f"Tệp mô hình tải về rỗng: {dich.name}")
+        sha_thuc = _tinh_sha256_tep(dich)
+        if sha256_mong_doi:
+            expected = sha256_mong_doi.strip().lower()
+            if sha_thuc.lower() != expected:
+                dich.unlink(missing_ok=True)
+                raise ValueError(
+                    f"Sai mã băm SHA-256 cho '{dich.name}': mong đợi {expected}, nhận được {sha_thuc}. "
+                    "Tệp đã bị xóa tự động để đảm bảo an toàn."
+                )
+        return size, sha_thuc
+
+    def tai_mo_hinh_thi_giac(
+        self,
+        ma_mo_hinh: str,
+        chay_that: bool = True,
+        tai_lai: bool = False,
+        sha256_mong_doi: Optional[str] = None,
+        hf_token: Optional[str] = None,
+        timeout_giay: float = 120.0,
+        allow_private_url: Optional[bool] = None,
+    ) -> Dict[str, Any]:
+        """Tải một chạm preset Thị giác Máy tính Edge ONNX kèm xác minh SHA-256 nghiêm ngặt và ký HMAC cục bộ."""
+        ma = ma_mo_hinh.strip().lower()
+        if ma not in self.danh_muc_thi_giac:
+            hop_le = ", ".join(sorted(self.danh_muc_thi_giac.keys()))
+            raise ValueError(f"Không tìm thấy preset Vision ONNX '{ma_mo_hinh}'. Hỗ trợ: {hop_le}")
+
+        info = self.danh_muc_thi_giac[ma]
+        thu_muc_vis = self.thu_muc_luu / "vision" / ma
+        dich_chinh = thu_muc_vis / info.ten_tep
+        expected_main_sha = (sha256_mong_doi or info.sha256 or "").strip().lower() or None
+        khoa_luu = f"{ma}:ONNX"
+
+        ke_hoach: Dict[str, Any] = {
+            "ma_mo_hinh": ma,
+            "loai_mo_hinh": info.loai,
+            "muc_luong_tu": "ONNX",
+            "ten_tep": info.ten_tep,
+            "url": info.url,
+            "sha256_mong_doi": expected_main_sha,
+            "kich_thuoc_dau_vao": list(info.kich_thuoc_dau_vao),
+            "dung_luong_mb": info.dung_luong_mb,
+            "thu_muc": str(thu_muc_vis),
+            "so_tep_phu": len(info.tep_phu),
+            "ly_do": f"Tải preset Thị giác ONNX ({info.loai}) kèm xác minh SHA-256 cố định.",
+        }
+
+        phu_da_co = all((thu_muc_vis / str(aux["ten_tep"])).is_file() for aux in info.tep_phu)
+        if not chay_that:
+            return {
+                "trang_thai": "xem_truoc_dry_run",
+                "khoa_mo_hinh": khoa_luu,
+                "duong_dan": str(dich_chinh),
+                "duong_dan_onnx": str(dich_chinh),
+                "da_ton_tai": dich_chinh.is_file() and phu_da_co,
+                **ke_hoach,
+            }
+
+        if dich_chinh.is_file() and phu_da_co and not tai_lai:
+            sha_hien_tai = _tinh_sha256_tep(dich_chinh)
+            if expected_main_sha and sha_hien_tai.lower() != expected_main_sha:
+                raise ValueError(
+                    f"Tệp cục bộ '{dich_chinh.name}' sai mã băm SHA-256 ({sha_hien_tai} != {expected_main_sha}). "
+                    "Hãy chạy lại với `tai_lai=True` (--force)."
+                )
+            return {
+                "trang_thai": "da_co_san",
+                "khoa_mo_hinh": khoa_luu,
+                "duong_dan": str(dich_chinh),
+                "duong_dan_onnx": str(dich_chinh),
+                "sha256": sha_hien_tai,
+                "kich_thuoc_bytes": dich_chinh.stat().st_size,
+                "tep_phu_da_tai": {str(aux["ten_tep"]): str(thu_muc_vis / str(aux["ten_tep"])) for aux in info.tep_phu},
+                **ke_hoach,
+            }
+
+        size_chinh, sha_chinh = self._tai_va_xac_minh_sha256(
+            info.url,
+            dich_chinh,
+            expected_main_sha,
+            hf_token=hf_token,
+            timeout_giay=timeout_giay,
+            allow_private_url=allow_private_url,
+        )
+        tep_phu_kq: Dict[str, str] = {}
+        tong_bytes = size_chinh
+        for aux in info.tep_phu:
+            aux_name = str(aux["ten_tep"])
+            aux_dest = thu_muc_vis / aux_name
+            aux_size, _ = self._tai_va_xac_minh_sha256(
+                str(aux["url"]),
+                aux_dest,
+                aux.get("sha256"),
+                hf_token=hf_token,
+                timeout_giay=timeout_giay,
+                allow_private_url=allow_private_url,
+            )
+            tong_bytes += aux_size
+            tep_phu_kq[aux_name] = str(aux_dest)
+
+        chu_ky = LuuTai.ky_file(str(dich_chinh))
+        chi_muc = self._doc_chi_muc()
+        chi_muc[khoa_luu] = {
+            "ma_mo_hinh": ma,
+            "loai_mo_hinh": info.loai,
+            "muc_luong_tu": "ONNX",
+            "ten_tep": info.ten_tep,
+            "duong_dan": str(dich_chinh),
+            "thu_muc": str(thu_muc_vis),
+            "tep_phu": tep_phu_kq,
+            "sha256": sha_chinh,
+            "chu_ky_hmac": chu_ky,
+            "kich_thuoc_bytes": tong_bytes,
+            "kich_thuoc_dau_vao": list(info.kich_thuoc_dau_vao),
+            "url": info.url,
+        }
+        self._luu_chi_muc(chi_muc)
+        return {
+            "trang_thai": "da_tai_thanh_cong",
+            "khoa_mo_hinh": khoa_luu,
+            "duong_dan": str(dich_chinh),
+            "duong_dan_onnx": str(dich_chinh),
+            "sha256": sha_chinh,
+            "chu_ky_hmac": chu_ky,
+            "kich_thuoc_bytes": tong_bytes,
+            "tep_phu_da_tai": tep_phu_kq,
+            **ke_hoach,
+        }
+
     def tai_mo_hinh(
         self,
         ten_hoac_nguon: str,
@@ -803,21 +1236,34 @@ class QuanLyMoHinhEdge:
         hf_token: Optional[str] = None,
         timeout_giay: float = 60.0,
         ham_tien_do: Optional[Callable[[int, int], None]] = None,
+        allow_private_url: Optional[bool] = None,
     ) -> Dict[str, Any]:
         """
-        Tải mô hình GGUF hoặc preset ONNX INT8 tiếng Việt về bộ nhớ đệm cục bộ:
-        - Tự phát hiện preset ONNX INT8 (tải trọn bộ `.onnx` + `tokenizer.json`).
+        Tải mô hình GGUF, preset ONNX INT8 ngữ nghĩa hoặc preset Thị giác Edge ONNX về bộ nhớ đệm cục bộ:
+        - Tự phát hiện preset Thị giác ONNX (`yunet-face`, `yunet-face-int8`, `scrfd-2.5g`, `doclayout-yolo`, `vietocr-onnx`).
+        - Tự phát hiện preset ONNX INT8 ngữ nghĩa (tải trọn bộ `.onnx` + `tokenizer.json`).
         - Tự chọn mức lượng tử GGUF khớp RAM khi `muc_luong_tu='auto'`.
-        - Hỗ trợ tiếp tục tải khi đứt mạng qua HTTP `Range` (`206 Partial Content`).
-        - Kiểm tra magic bytes `GGUF`, đối chiếu SHA-256 và ký toàn vẹn HMAC-SHA256 cục bộ.
+        - Hỗ trợ tiếp tục tải khi đứt mạng qua HTTP `Range` (`206 Partial Content`), kiểm tra SHA-256 và ký toàn vẹn HMAC-SHA256.
         """
-        if ten_hoac_nguon.strip().lower() in self.danh_muc_onnx:
+        ten_chuan = ten_hoac_nguon.strip().lower()
+        if ten_chuan in self.danh_muc_thi_giac:
+            return self.tai_mo_hinh_thi_giac(
+                ten_chuan,
+                chay_that=chay_that,
+                tai_lai=tai_lai,
+                sha256_mong_doi=sha256_mong_doi,
+                hf_token=hf_token,
+                timeout_giay=max(timeout_giay, 120.0),
+                allow_private_url=allow_private_url,
+            )
+        if ten_chuan in self.danh_muc_onnx:
             return self.tai_mo_hinh_onnx(
-                ten_hoac_nguon,
+                ten_chuan,
                 chay_that=chay_that,
                 tai_lai=tai_lai,
                 hf_token=hf_token,
                 timeout_giay=timeout_giay,
+                allow_private_url=allow_private_url,
             )
         ke_hoach = self._xay_dung_thong_so_tai(
             ten_hoac_nguon,
@@ -848,9 +1294,8 @@ class QuanLyMoHinhEdge:
                 **ke_hoach,
             }
 
-        parsed_url = urllib.parse.urlparse(ke_hoach["url"])
-        if parsed_url.scheme not in ("http", "https"):
-            raise ValueError(f"Giao thức URL không được phép: {parsed_url.scheme}")
+        effective_allow = self.allow_private_url if allow_private_url is None else bool(allow_private_url)
+        parsed_url = _kiem_tra_url_tai_an_toan(ke_hoach["url"], allow_private_url=effective_allow)
 
         part_file = self.thu_muc_luu / f"{ke_hoach['ten_tep']}.part"
         if tai_lai and part_file.exists():
@@ -859,16 +1304,17 @@ class QuanLyMoHinhEdge:
         da_co_bytes = part_file.stat().st_size if part_file.is_file() else 0
         headers: Dict[str, str] = {"User-Agent": "vietnamese-ai/31.3.0"}
         token = hf_token or os.environ.get("HF_TOKEN") or os.environ.get("HUGGINGFACE_HUB_TOKEN")
-        if token and "huggingface.co" in (parsed_url.netloc or ""):
+        if token and _la_ten_mien_hf_tin_cay(parsed_url.hostname):
             headers["Authorization"] = f"Bearer {token}"
         if da_co_bytes > 0:
             headers["Range"] = f"bytes={da_co_bytes}-"
 
         req = urllib.request.Request(ke_hoach["url"], headers=headers, method="GET")
+        opener = urllib.request.build_opener(_SafeRedirectHandler(allow_private_url=effective_allow))
         da_tiep_tuc = False
         sha_tu_header: Optional[str] = None
         try:
-            with urllib.request.urlopen(req, timeout=timeout_giay) as resp:
+            with opener.open(req, timeout=timeout_giay) as resp:
                 status = getattr(resp, "status", 200)
                 etag = str(resp.headers.get("X-Linked-Etag") or resp.headers.get("ETag") or "").strip('"')
                 if len(etag) == 64 and all(c in "0123456789abcdefABCDEF" for c in etag):
@@ -1024,6 +1470,10 @@ class QuanLyMoHinhEdge:
         sig = p.with_suffix(p.suffix + ".sig")
         if sig.is_file():
             sig.unlink()
+        for aux_path in (item.get("tep_phu") or {}).values():
+            ap = Path(str(aux_path))
+            if ap.is_file():
+                ap.unlink()
         self._luu_chi_muc(chi_muc)
         return True
 
@@ -1035,8 +1485,10 @@ __all__ = [
     "BienTheGGUF",
     "ThongTinMoHinhEdge",
     "ThongTinMoHinhONNX",
+    "ThongTinMoHinhThiGiacONNX",
     "DANH_MUC_MO_HINH_VIET",
     "DANH_MUC_MO_HINH_ONNX_VIET",
+    "DANH_MUC_MO_HINH_THI_GIAC_ONNX",
     "do_ram_he_thong_gb",
     "dinh_dang_prompt_chat",
     "QuanLyMoHinhEdge",
