@@ -436,6 +436,7 @@ def test_p1_model_hub_hf_token_host_validation_and_ssrf_block(tmp_path: Path) ->
 
 
 def test_p1_ocr_png_metadata_blocked_by_default_and_single_cdr_pass(tmp_path: Path) -> None:
+    pytest.importorskip("PIL")
     from vietnamese_ai.security.data_defense import KhienBaoVeHinhAnh
     from vietnamese_ai.vision.ocr import TrichXuatVanBanAnh
 
@@ -591,7 +592,7 @@ def test_p1_data_sanitizer_formatted_cccd_secrets_and_poison_bypass() -> None:
 
 
 def test_p1_data_defense_knn_webp_jpeg_pil_lock_and_beacons(tmp_path: Path) -> None:
-    from PIL import Image
+    Image = pytest.importorskip("PIL.Image")
 
     from vietnamese_ai.security.data_defense import (
         CongAnToanDauRa,
