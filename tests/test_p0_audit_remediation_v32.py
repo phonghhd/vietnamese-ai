@@ -282,7 +282,13 @@ def test_p0_6_vaidb_reentrant_ipc_write_guard_no_deadlock(tmp_path: Path) -> Non
 
 
 def test_p0_7_rust_hnsw_from_bytes_oom_and_oob_rejection() -> None:
-    from vietnamese_ai import vietnamese_ai_rust as rc
+    try:
+        import vietnamese_ai_rust as rc  # type: ignore[import-not-found]
+    except ImportError:
+        try:
+            from vietnamese_ai import vietnamese_ai_rust as rc  # type: ignore[attr-defined]
+        except ImportError:
+            pytest.skip("vietnamese_ai_rust native extension not built in pure-Python job")
 
     # 1. Legitimate roundtrip works
     idx = rc.RustHNSWIndex(8, 8, 32, 16, "sq8", 42)

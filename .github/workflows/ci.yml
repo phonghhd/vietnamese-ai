@@ -107,6 +107,7 @@ jobs:
             tests/test_direction_b_deep_architecture.py \
             tests/test_direction_c1_c3_benchmark_and_redteam.py \
             tests/test_depth_upgrades_p4.py \
+            tests/test_p0_audit_remediation_v32.py \
             -v --tb=short
 
   test:

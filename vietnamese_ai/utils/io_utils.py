@@ -198,7 +198,7 @@ class RestrictedUnpickler(pickle.Unpickler):
                 obj = super().find_class(module, name)
                 if isinstance(obj, type) and issubclass(obj, (BaseModel, Pipeline)):
                     return obj
-            elif module == "__main__" and module in sys.modules:
+            elif module in sys.modules:
                 from vietnamese_ai.core.pipeline import Pipeline
                 from vietnamese_ai.models.base import BaseModel
 

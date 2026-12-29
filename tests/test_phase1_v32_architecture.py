@@ -12,7 +12,10 @@ import subprocess
 import sys
 from pathlib import Path
 
-import tomllib
+try:
+    import tomllib
+except ModuleNotFoundError:
+    import tomli as tomllib  # type: ignore[no-redef]
 
 import vietnamese_ai
 from vietnamese_ai.utils.feature_status import (
