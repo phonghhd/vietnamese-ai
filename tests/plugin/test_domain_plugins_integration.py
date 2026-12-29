@@ -89,12 +89,12 @@ class TestQuanLyPluginHotSwapAndSandbox:
         """Kiểm tra QuanLyPlugin nạp các plugin mẫu và vượt qua AST Sandbox."""
         ql = QuanLyPlugin()
 
-        p_tc = ql.nap_plugin("plugins/plugin_taichinh.py")
+        p_tc = ql.nap_plugin("vietnamese_ai/plugins/plugin_taichinh.py")
         assert p_tc is not None
         assert p_tc.ten == "Tài Chính & Kế Toán"
         assert p_tc.trang_thai_hoat_dong is True
 
-        p_yt = ql.nap_plugin("plugins/plugin_yte.py")
+        p_yt = ql.nap_plugin("vietnamese_ai/plugins/plugin_yte.py")
         assert p_yt is not None
         assert p_yt.ten == "Y Tế & Dược Khoa"
 
@@ -304,19 +304,19 @@ class TestCLIPluginCommands:
         assert args.action == "list"
 
         # 1. Test verify
-        args_verify = parser.parse_args(["plugin", "verify", "plugins/plugin_taichinh.py"])
+        args_verify = parser.parse_args(["plugin", "verify", "vietnamese_ai/plugins/plugin_taichinh.py"])
         kq_v = cmd_plugin(args_verify)
         assert kq_v["hop_le"] is True
 
         # 2. Test info
-        args_info = parser.parse_args(["plugin", "info", "plugins/plugin_yte.py"])
+        args_info = parser.parse_args(["plugin", "info", "vietnamese_ai/plugins/plugin_yte.py"])
         kq_info = cmd_plugin(args_info)
         assert kq_info["tim_thay"] is True
         assert kq_info["loai"] == "y_te"
 
         # 3. Test run tool
         args_run = parser.parse_args([
-            "plugin", "run", "plugins/plugin_taichinh.py",
+            "plugin", "run", "vietnamese_ai/plugins/plugin_taichinh.py",
             "--tool", "tinh_thue_tncn",
             "--params", '{"thu_nhap_thang": 30000000, "so_nguoi_phu_thuoc": 0}',
         ])

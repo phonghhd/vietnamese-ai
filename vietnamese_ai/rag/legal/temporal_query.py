@@ -69,7 +69,8 @@ class BoPhanTichThoiGianPhapLy:
     _RE_SO_HIEU = re.compile(r"\b\d{1,4}/\d{4}/[A-ZĐa-zđ0-9\-]+\b", re.UNICODE)
     _RE_TEN_VAN_BAN_CO_NAM = re.compile(
         r"\b(?:bộ\s+luật|luật|nghị\s+định|thông\s+tư|quyết\s+định|nghị\s+quyết|pháp\s+lệnh)"
-        r"(?:\s+[^\n,.;?!()]{1,55}?)?\s+(?:năm\s+)?(?:19|20)\d{2}\b",
+        r"(?:\s+(?!(?:áp\s+dụng|quy\s+định|có\s+hiệu\s+lực|hết\s+hiệu\s+lực|hiệu\s+lực|ban\s+hành|sửa\s+đổi|thay\s+thế|vào|tại|trong|từ|kể\s+từ|trước|sau|đến|sang|đầu|giữa|cuối|năm)\b)[^\s,.;?!()]+){0,8}"
+        r"\s+(?:năm\s+)?(?:19|20)\d{2}\b",
         re.IGNORECASE | re.UNICODE,
     )
 

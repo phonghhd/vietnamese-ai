@@ -431,7 +431,7 @@ class TacTuLapTrinhTuSua:
                 ma_nguon_sua = ma_nguon_cu.replace("range(len(x))", "range(min(len(x), len(y)))")
 
         if self.dung_self_refine and sinh_fn is not None:
-            from vietnamese_ai.salm.self_refine import SelfRefine
+            from vietnamese_ai.agents.refinement import SelfRefine
 
             refiner = SelfRefine(
                 ham_sinh=sinh_fn,

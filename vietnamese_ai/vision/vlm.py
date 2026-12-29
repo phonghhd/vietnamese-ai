@@ -96,7 +96,9 @@ class MoHinhThiGiacNgonNgu:
         return (raw_vec / norm if norm > 0 else raw_vec).astype(np.float32)
 
     def trich_xuat_ngu_canh_anh(self, anh: Union[str, Path, np.ndarray, Any]) -> Dict[str, Any]:
-        """Trích xuất vector thị giác, thống kê màu sắc/độ sáng và văn bản OCR từ ảnh."""
+        """Trích xuất vector thị giác, bố cục BFS (dấu đỏ/chữ ký/bảng), thống kê ánh sáng và văn bản OCR từ ảnh."""
+        from vietnamese_ai.vision.image_ops import tim_bo_cuc_tai_lieu_bfs
+
         vec_anh = self._nhung_anh_vector(anh)
         vec_proj = vec_anh @ self.W_vision_proj
         kq_ocr = self.ocr.doc_van_ban(anh)
@@ -104,10 +106,47 @@ class MoHinhThiGiacNgonNgu:
         do_sang = float(np.mean(gray))
         do_tuong_phan = float(np.std(gray))
 
+        # Phân tích bố cục BFS thuần NumPy (tách dấu đỏ, chữ ký xanh, bảng biểu nếu có ảnh màu)
+        bo_cuc_bfs: Dict[str, Any] = {}
+        try:
+            if isinstance(anh, np.ndarray):
+                arr_layout = anh
+            elif isinstance(anh, (str, Path)) and Path(anh).is_file():
+                from PIL import Image  # type: ignore
+
+                with Image.open(str(anh)) as im:
+                    arr_layout = np.asarray(im.convert("RGB"), dtype=np.uint8)
+            elif hasattr(anh, "convert"):
+                arr_layout = np.asarray(anh.convert("RGB"), dtype=np.uint8)
+            else:
+                arr_layout = gray
+            bo_cuc_bfs = tim_bo_cuc_tai_lieu_bfs(arr_layout)
+        except Exception:
+            bo_cuc_bfs = {
+                "so_vung_tong": 0,
+                "text_lines": [],
+                "table_regions": [],
+                "red_stamps": [],
+                "blue_signatures": [],
+            }
+
+        co_dau_do = len(bo_cuc_bfs.get("red_stamps") or []) > 0
+        co_chu_ky = len(bo_cuc_bfs.get("blue_signatures") or []) > 0
+        so_bang = len(bo_cuc_bfs.get("table_regions") or [])
+
+        chi_tiet_bo_cuc = []
+        if co_dau_do:
+            chi_tiet_bo_cuc.append("có con dấu đỏ")
+        if co_chu_ky:
+            chi_tiet_bo_cuc.append("có chữ ký mực xanh")
+        if so_bang > 0:
+            chi_tiet_bo_cuc.append(f"{so_bang} vùng bảng")
+        hau_to_bo_cuc = f" Bố cục tài liệu: {', '.join(chi_tiet_bo_cuc)}." if chi_tiet_bo_cuc else ""
+
         mo_ta_thi_giac = (
             f"Ảnh kích thước {gray.shape[1]}x{gray.shape[0]}, "
             f"độ sáng trung bình {do_sang:.1f}/255, độ tương phản {do_tuong_phan:.1f}, "
-            f"phát hiện {kq_ocr['so_dong']} dòng nội dung."
+            f"phát hiện {kq_ocr['so_dong']} dòng nội dung.{hau_to_bo_cuc}"
         )
         return {
             "vector_anh": vec_anh,
@@ -115,7 +154,41 @@ class MoHinhThiGiacNgonNgu:
             "van_ban_ocr": kq_ocr["van_ban"],
             "so_dong_ocr": kq_ocr["so_dong"],
             "mo_ta_thi_giac": mo_ta_thi_giac,
+            "bo_cuc_bfs": bo_cuc_bfs,
+            "co_dau_do": co_dau_do,
+            "co_chu_ky_xanh": co_chu_ky,
+            "so_bang": so_bang,
         }
+
+    def hoi_dap_anh_an_toan(
+        self,
+        anh: Union[str, Path, np.ndarray, Any],
+        cau_hoi: str,
+        *,
+        che_pii_truoc_khi_gui: bool = True,
+        phuong_phap_che: str = "pixelate",
+    ) -> Dict[str, Any]:
+        """Hỏi đáp hình ảnh tuân thủ Nghị định 13/2023/NĐ-CP: che khuôn mặt/dấu đỏ/chữ ký TRƯỚC khi xử lý VQA."""
+        from vietnamese_ai.rag.multimodal.vaidb_multimodal import _anh_sang_mang_rgb
+        from vietnamese_ai.vision.detectors import ChePIIHinhAnh
+
+        bao_cao_pii: Dict[str, Any] = {
+            "tieu_chuan": "ND13-2023-Visual-PII-Shield",
+            "tong_so_vung_da_che": 0,
+            "chi_tiet_theo_loai": {},
+        }
+        anh_xu_ly: Any = anh
+        if che_pii_truoc_khi_gui:
+            rgb = _anh_sang_mang_rgb(anh, bat_cdr=self.bat_bao_ve)
+            shield = ChePIIHinhAnh(phuong_phap_che=phuong_phap_che)
+            anh_xu_ly, bao_cao_pii = shield.che_anh(rgb)
+
+        kq = self.hoi_dap_anh(anh_xu_ly, cau_hoi)
+        kq["da_che_pii_anh"] = bool(che_pii_truoc_khi_gui)
+        kq["bao_cao_pii_anh"] = bao_cao_pii
+        return kq
+
+    safe_vqa = hoi_dap_anh_an_toan
 
     def mo_ta_anh(self, anh: Union[str, Path, np.ndarray, Any]) -> str:
         """Sinh mô tả chi tiết bằng tiếng Việt cho một hình ảnh hoặc tài liệu."""

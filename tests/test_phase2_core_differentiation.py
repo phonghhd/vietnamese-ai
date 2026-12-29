@@ -219,7 +219,7 @@ def test_legal_rag_da_loai_van_ban_doc_tep_va_mau_prompt(tmp_path: Path):
         ),
         encoding="utf-8",
     )
-    parser = BoDocTaiLieuPhapLy()
+    parser = BoDocTaiLieuPhapLy(cho_phep_metadata_test=True)
     kq_json = parser.doc_tep(json_file)
     assert kq_json["dinh_dang"] == "json"
     assert "500.000.000 đồng" in kq_json["van_ban"]

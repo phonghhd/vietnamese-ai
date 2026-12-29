@@ -100,6 +100,11 @@ class QuanLyPhuThuoc:
             "goi": ["pillow>=9.0.0", "pytesseract>=0.3.10"],
             "kich_thuoc_uoc_tinh_mb": 35,
         },
+        "vision-onnx": {
+            "mo_ta": "Thị giác máy tính Edge-First tốc độ cao với ONNX Runtime (YuNet, SCRFD, YOLO11, DocLayout-YOLO)",
+            "goi": ["onnxruntime>=1.16.0", "pillow>=9.0.0"],
+            "kich_thuoc_uoc_tinh_mb": 45,
+        },
         "torch": {
             "mo_ta": "Deep Learning cơ bản với PyTorch",
             "goi": ["torch>=2.0.0"],

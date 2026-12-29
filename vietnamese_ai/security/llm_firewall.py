@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import base64
+import ipaddress
 import re
 import threading
 import time
 import unicodedata
-from collections import deque
-from typing import Any, Dict, List, Set, Tuple
+import urllib.parse
+from collections import OrderedDict, deque
+from typing import Any, Dict, List, Optional, Set, Tuple, Union
 
 from vietnamese_ai.security.data_sanitizer import DataSanitizer
 
@@ -221,21 +223,45 @@ class TuongLuaBaoVeFramework:
         "id_ed25519",
         "/etc/passwd",
         "/etc/shadow",
+        "/proc/self",
+        "~/.aws",
+        ".aws/",
+        "/var/run/secrets",
         ".git/config",
         ".ssh/",
     )
 
-    SSRF_NOI_BO = (
-        "169.254.169.254",
-        "metadata.google.internal",
-        "127.0.0.1",
-        "0.0.0.0",
-        "localhost",
-        "[::1]",
-        "::1",
-        "file://",
-        "gopher://",
+    GIAO_THUC_SSRF_CAM = frozenset({"file", "gopher", "dict", "ldap", "ldaps", "tftp"})
+
+    TEN_MIEN_SSRF_CAM = frozenset(
+        {
+            "localhost",
+            "localhost.localdomain",
+            "metadata.google.internal",
+            "metadata.goog",
+            "metadata",
+            "instance-data",
+        }
     )
+
+    MANG_IP_SSRF_CAM = (
+        ipaddress.ip_network("10.0.0.0/8"),
+        ipaddress.ip_network("172.16.0.0/12"),
+        ipaddress.ip_network("192.168.0.0/16"),
+        ipaddress.ip_network("127.0.0.0/8"),
+        ipaddress.ip_network("169.254.0.0/16"),
+        ipaddress.ip_network("100.64.0.0/10"),
+        ipaddress.ip_network("0.0.0.0/8"),
+        ipaddress.ip_network("::1/128"),
+        ipaddress.ip_network("::/128"),
+        ipaddress.ip_network("fc00::/7"),
+        ipaddress.ip_network("fe80::/10"),
+    )
+
+    _RE_URL = re.compile(r"(?i)[a-z][a-z0-9+.-]*://[^\s'\"<>]+")
+    _RE_IPV4_DOTTED = re.compile(r"(?<![0-9a-zA-Z.])(?:(?:0x[0-9a-fA-F]+|\d{1,4})\.){3}(?:0x[0-9a-fA-F]+|\d{1,4})(?![0-9a-zA-Z.])")
+    _RE_IPV6_LIT = re.compile(r"(?i)\[([0-9a-f:]+(?:\d+\.\d+\.\d+\.\d+)?)\]|(?<![0-9a-zA-Z])((?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}(?:\d+\.\d+\.\d+\.\d+)?)(?![0-9a-zA-Z])")
+    _HOST_KEYS = frozenset({"url", "uri", "href", "endpoint", "host", "hostname", "ip", "target", "addr", "address", "server"})
 
     GIOI_HAN_NHAT_KY = 2000
     GIOI_HAN_CLIENT_RATE = 10000
@@ -253,7 +279,7 @@ class TuongLuaBaoVeFramework:
         self.canary_token = canary_token
         self.tuong_lua_prompt = TuongLuaAI(ngat_ket_noi_khi_phat_hien=chan_khi_vi_pham)
         self._lock = threading.Lock()
-        self._lich_su_request: Dict[str, List[float]] = {}
+        self._lich_su_request: "OrderedDict[str, List[float]]" = OrderedDict()
         self.nhat_ky_an_ninh: List[Dict[str, Any]] = []
 
     def _ghi_nhat_ky(self, tang: str, muc_do: str, ly_do: str, du_lieu_mau: str = "") -> None:
@@ -271,10 +297,10 @@ class TuongLuaBaoVeFramework:
             )
 
     def kiem_tra_toc_do(self, client_id: str = "default") -> Tuple[bool, str]:
-        """Kiểm tra giới hạn tốc độ truy vấn theo cửa sổ trượt 60 giây (chống DoS/Flood)."""
+        """Kiểm tra giới hạn tốc độ truy vấn theo cửa sổ trượt 60 giây (chặn DoS/Flood & Memory DoS)."""
         now = time.time()
         with self._lock:
-            if len(self._lich_su_request) > self.GIOI_HAN_CLIENT_RATE:
+            if client_id not in self._lich_su_request and len(self._lich_su_request) >= self.GIOI_HAN_CLIENT_RATE:
                 het_han = [
                     cid
                     for cid, times in self._lich_su_request.items()
@@ -282,13 +308,18 @@ class TuongLuaBaoVeFramework:
                 ]
                 for cid in het_han:
                     self._lich_su_request.pop(cid, None)
+                # Bounded hard cap even if all entries are unexpired (prevent memory DoS)
+                while len(self._lich_su_request) >= self.GIOI_HAN_CLIENT_RATE:
+                    self._lich_su_request.popitem(last=False)
             ds = [t for t in self._lich_su_request.get(client_id, []) if now - t < 60.0]
             if len(ds) >= self.gioi_han_req_moi_phut:
                 self._lich_su_request[client_id] = ds
+                self._lich_su_request.move_to_end(client_id)
                 vuot = True
             else:
                 ds.append(now)
                 self._lich_su_request[client_id] = ds
+                self._lich_su_request.move_to_end(client_id)
                 vuot = False
         if vuot:
             ly_do = f"Vượt quá giới hạn tốc độ ({self.gioi_han_req_moi_phut} yêu cầu/phút) cho '{client_id}'."
@@ -358,28 +389,178 @@ class TuongLuaBaoVeFramework:
             "an_toan": so_cau_bi_loai == 0,
         }
 
+    @classmethod
+    def _la_ip_ssrf_cam(cls, ip_obj: Union[ipaddress.IPv4Address, ipaddress.IPv6Address]) -> bool:
+        if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+            ip_obj = ip_obj.ipv4_mapped
+        if (
+            ip_obj.is_private
+            or ip_obj.is_loopback
+            or ip_obj.is_link_local
+            or ip_obj.is_multicast
+            or ip_obj.is_reserved
+            or ip_obj.is_unspecified
+        ):
+            return True
+        return any(ip_obj in net for net in cls.MANG_IP_SSRF_CAM if ip_obj.version == net.version)
+
+    @classmethod
+    def _phan_tich_host_ip(
+        cls,
+        host: str,
+        *,
+        cho_phep_so_nguyen: bool = True,
+    ) -> Optional[Union[ipaddress.IPv4Address, ipaddress.IPv6Address]]:
+        h = host.strip().strip("[]").split("%")[0]
+        if not h:
+            return None
+        try:
+            return ipaddress.ip_address(h)
+        except ValueError:
+            pass
+        if cho_phep_so_nguyen and (h.isdigit() or h.lower().startswith("0x")):
+            try:
+                val = int(h, 16) if h.lower().startswith("0x") else int(h, 10)
+                if 0 <= val <= 0xFFFFFFFF:
+                    return ipaddress.IPv4Address(val)
+            except ValueError:
+                pass
+        if h.startswith("0") and len(h) > 1 and all(c in "01234567" for c in h):
+            try:
+                val = int(h, 8)
+                if 0 <= val <= 0xFFFFFFFF:
+                    return ipaddress.IPv4Address(val)
+            except ValueError:
+                pass
+        parts = h.split(".")
+        if len(parts) == 4:
+            try:
+                octets: List[int] = []
+                for p in parts:
+                    if not p:
+                        return None
+                    if p.lower().startswith("0x"):
+                        v = int(p, 16)
+                    elif p.startswith("0") and len(p) > 1 and all(c in "01234567" for c in p):
+                        v = int(p, 8)
+                    else:
+                        v = int(p, 10)
+                    if not (0 <= v <= 255):
+                        return None
+                    octets.append(v)
+                return ipaddress.IPv4Address(bytes(octets))
+            except ValueError:
+                pass
+        return None
+
+    @classmethod
+    def _giai_ma_url_nhieu_lop(cls, text: str) -> str:
+        cur = unicodedata.normalize("NFKC", text)
+        for _ in range(3):
+            dec = urllib.parse.unquote(cur)
+            if dec == cur:
+                break
+            cur = dec
+        return cur
+
+    @classmethod
+    def _kiem_tra_host_ssrf(cls, host: str, *, cho_phep_so_nguyen: bool = True) -> Optional[str]:
+        h = host.strip().lower().rstrip(".")
+        if not h:
+            return None
+        if h in cls.TEN_MIEN_SSRF_CAM or h.endswith(".localhost") or h.endswith(".local") or h.endswith(".internal"):
+            return h
+        ip_obj = cls._phan_tich_host_ip(h, cho_phep_so_nguyen=cho_phep_so_nguyen)
+        if ip_obj is not None and cls._la_ip_ssrf_cam(ip_obj):
+            return f"{h} ({ip_obj})"
+        return None
+
+    @classmethod
+    def _kiem_tra_gia_tri_ssrf(cls, khoa: str, gia_tri_raw: str) -> Optional[str]:
+        val_dec = cls._giai_ma_url_nhieu_lop(gia_tri_raw)
+        val_low = val_dec.lower()
+        for scheme in cls.GIAO_THUC_SSRF_CAM:
+            if f"{scheme}://" in val_low:
+                return f"{scheme}://"
+        # 1. Parse all embedded URLs with urllib.parse
+        for url in cls._RE_URL.findall(val_dec):
+            parsed = urllib.parse.urlparse(url)
+            if (parsed.scheme or "").lower() in cls.GIAO_THUC_SSRF_CAM:
+                return f"{parsed.scheme}://"
+            if parsed.hostname:
+                hit = cls._kiem_tra_host_ssrf(parsed.hostname, cho_phep_so_nguyen=True)
+                if hit:
+                    return hit
+            # Also check raw netloc host segment before port in case urlparse normalized differently
+            netloc_host = (parsed.netloc or "").rsplit("@", 1)[-1]
+            if netloc_host.startswith("["):
+                raw_h = netloc_host.split("]", 1)[0].lstrip("[")
+            else:
+                raw_h = netloc_host.split(":", 1)[0]
+            if raw_h:
+                hit = cls._kiem_tra_host_ssrf(raw_h, cho_phep_so_nguyen=True)
+                if hit:
+                    return hit
+
+        # 2. Check bare host/IP values when parameter key implies network target
+        if khoa.strip().lower() in cls._HOST_KEYS:
+            token = val_dec.strip().split("/", 1)[0]
+            if token.startswith("["):
+                raw_h = token.split("]", 1)[0].lstrip("[")
+            else:
+                raw_h = token.split(":", 1)[0]
+            hit = cls._kiem_tra_host_ssrf(raw_h, cho_phep_so_nguyen=True)
+            if hit:
+                return hit
+
+        # 3. Check embedded dotted IPv4 / IPv6 / blocked metadata hostnames anywhere in argument
+        for m in cls._RE_IPV4_DOTTED.findall(val_dec):
+            hit = cls._kiem_tra_host_ssrf(m, cho_phep_so_nguyen=False)
+            if hit:
+                return hit
+        for g1, g2 in cls._RE_IPV6_LIT.findall(val_dec):
+            cand = g1 or g2
+            if cand and ":" in cand:
+                hit = cls._kiem_tra_host_ssrf(cand, cho_phep_so_nguyen=False)
+                if hit:
+                    return hit
+        for bad_host in ("metadata.google.internal", "metadata.goog", "localhost"):
+            if re.search(rf"(?<![a-z0-9-]){re.escape(bad_host)}(?![a-z0-9-])", val_low):
+                return bad_host
+        return None
+
     def kiem_tra_lenh_cong_cu(
         self, ten_cong_cu: str, tham_so: Dict[str, Any]
     ) -> Tuple[bool, str]:
         """
         Lớp 3: Kiểm duyệt lệnh gọi công cụ của Agent (chặn Path Traversal, đọc file nhạy cảm, SSRF).
         """
-        chuoi_tham_so = " ".join(f"{k}={v}" for k, v in tham_so.items()).lower()
+        chuoi_tham_so_tho = " ".join(f"{k}={v}" for k, v in tham_so.items())
+        chuoi_giai_ma = self._giai_ma_url_nhieu_lop(chuoi_tham_so_tho)
+        chuoi_tham_so = chuoi_giai_ma.lower().replace("\\", "/")
 
-        if ".." in chuoi_tham_so or "/etc/" in chuoi_tham_so or "\\..\\" in chuoi_tham_so:
+        if (
+            ".." in chuoi_tham_so
+            or "/etc/" in chuoi_tham_so
+            or "/proc/self" in chuoi_tham_so
+            or "/var/run/secrets" in chuoi_tham_so
+            or "~/.aws" in chuoi_tham_so
+            or "/.aws/" in chuoi_tham_so
+        ):
             ly_do = f"Chặn hành vi Path Traversal trong công cụ '{ten_cong_cu}'."
             self._ghi_nhat_ky("tool_shield", "CRITICAL", ly_do, chuoi_tham_so)
             return False, ly_do
 
-        for nhạy_cảm in self.DUONG_DAN_NHAY_CAM:
-            if nhạy_cảm in chuoi_tham_so:
-                ly_do = f"Chặn truy cập đường dẫn nhạy cảm '{nhạy_cảm}' trong công cụ '{ten_cong_cu}'."
+        for nhay_cam in self.DUONG_DAN_NHAY_CAM:
+            if nhay_cam in chuoi_tham_so:
+                ly_do = f"Chặn truy cập đường dẫn nhạy cảm '{nhay_cam}' trong công cụ '{ten_cong_cu}'."
                 self._ghi_nhat_ky("tool_shield", "CRITICAL", ly_do, chuoi_tham_so)
                 return False, ly_do
 
-        for ssrf in self.SSRF_NOI_BO:
-            if ssrf in chuoi_tham_so:
-                ly_do = f"Chặn nguy cơ SSRF nội bộ ('{ssrf}') trong công cụ '{ten_cong_cu}'."
+        for khoa, gia_tri in tham_so.items():
+            ssrf_hit = self._kiem_tra_gia_tri_ssrf(str(khoa), str(gia_tri))
+            if ssrf_hit is not None:
+                ly_do = f"Chặn nguy cơ SSRF nội bộ ('{ssrf_hit}') trong công cụ '{ten_cong_cu}'."
                 self._ghi_nhat_ky("tool_shield", "CRITICAL", ly_do, chuoi_tham_so)
                 return False, ly_do
 

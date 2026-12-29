@@ -64,6 +64,15 @@ class MangSau(BaseModel):
         self._model: Optional[Any] = None
         self._loss_history: List[float] = []
 
+    def __getstate__(self) -> dict:
+        state = self.__dict__.copy()
+        state.pop("logger", None)
+        return state
+
+    def __setstate__(self, state: dict) -> None:
+        self.__dict__.update(state)
+        self.logger = Logger(getattr(self, "ten", "MangSau"))
+
     def _tao_model_pytorch(self, kich_thuoc_dau_vao: int, so_lop: int) -> Any:
         """Tạo mô hình PyTorch."""
         layers: List[Any] = []

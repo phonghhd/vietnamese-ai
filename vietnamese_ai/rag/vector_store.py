@@ -424,18 +424,26 @@ class CSDLVector:
 
     def _cosine_scores(self, query: np.ndarray) -> np.ndarray:
         """Tính cosine similarity scores."""
+        vecs = self._vectors
+        if vecs is None or len(self._ids) == 0:
+            return np.zeros(len(self._ids))
+
         query_norm = np.linalg.norm(query)
         if query_norm < 1e-10:
             return np.zeros(len(self._ids))
 
-        vec_norms = np.linalg.norm(self._vectors, axis=1)
+        vec_norms = np.linalg.norm(vecs, axis=1)
         vec_norms = np.maximum(vec_norms, 1e-10)
 
-        return (self._vectors @ query) / (vec_norms * query_norm)
+        return (vecs @ query) / (vec_norms * query_norm)
 
     def _l2_scores(self, query: np.ndarray) -> np.ndarray:
         """Tính L2 distance scores (chuyển thành similarity)."""
-        diffs = self._vectors - query.reshape(1, -1)
+        vecs = self._vectors
+        if vecs is None or len(self._ids) == 0:
+            return np.zeros(len(self._ids))
+
+        diffs = vecs - query.reshape(1, -1)
         distances = np.linalg.norm(diffs, axis=1)
         return 1.0 / (1.0 + distances)
 

@@ -60,6 +60,7 @@ nav:
     - Tác tử StateGraph & MCP: guides/state-graph-agents.md
     - Hồ Dữ liệu 16 Tập (DataLake): guides/datalake-16-datasets.md
     - Bảng So sánh Thực nghiệm: guides/comparative-benchmark.md
+    - ViDoc-Vision Benchmark & Lộ trình v32.0: guides/v32-migration-and-vidoc-benchmark.md
   - Hướng dẫn Cốt lõi:
     - Phân loại: guides/classification.md
     - Hồi quy: guides/regression.md

@@ -170,6 +170,7 @@ class BoKiemChungTrichDanPhapLy:
         nguon_truy_hoi: List[Dict[str, Any]],
         ngay_tra_cuu: Optional[Union[str, date]] = None,
         cau_hoi: Optional[str] = None,
+        yeu_cau_trich_dan: bool = False,
     ) -> KetQuaKiemChungTrichDan:
         """Kiểm chứng 3 tầng cho `cau_tra_loi` dựa trên `nguon_truy_hoi` và mốc thời gian `ngay_tra_cuu`."""
         tra_loi = str(cau_tra_loi or "").strip()
@@ -303,7 +304,6 @@ class BoKiemChungTrichDanPhapLy:
                 canh_bao.append(f"Trích dẫn '{d}' không xuất hiện trong các điều khoản nguồn.")
 
         tong_td = len(trich_dan_hop_le) + len(trich_dan_ao)
-        diem_trung_thuc = round(len(trich_dan_hop_le) / tong_td, 4) if tong_td > 0 else 1.0
         co_trich_dan_ao = len(trich_dan_ao) > 0
 
         trich_dan_het_hieu_luc: List[Dict[str, Any]] = []
@@ -380,7 +380,33 @@ class BoKiemChungTrichDanPhapLy:
         else:
             diem_so_lieu = 1.0
 
-        hop_le = (not co_trich_dan_ao) and (not co_xung_dot_thoi_gian) and (diem_so_lieu >= 0.8)
+        thieu_trich_dan_bat_buoc = False
+        if tong_td > 0:
+            diem_trung_thuc = round(len(trich_dan_hop_le) / tong_td, 4)
+        else:
+            tra_loi_low = tra_loi.lower()
+            la_tu_choi_an_toan = any(
+                kw in tra_loi_low
+                for kw in ("từ chối trả lời", "thiếu căn cứ", "ngoài phạm vi", "không tìm thấy căn cứ", "không đủ căn cứ")
+            )
+            if yeu_cau_trich_dan and tra_loi and not la_tu_choi_an_toan:
+                diem_trung_thuc = 0.0
+                thieu_trich_dan_bat_buoc = True
+                canh_bao.append("Thiếu trích dẫn điều khoản hoặc số hiệu văn bản pháp lý bắt buộc.")
+            elif so_lieu_lech:
+                diem_trung_thuc = round(diem_so_lieu * 0.5, 4)
+                canh_bao.append(
+                    "Câu trả lời nêu số liệu/thời hạn pháp lý nhưng không trích dẫn điều luật và sai lệch với nguồn."
+                )
+            else:
+                diem_trung_thuc = 1.0
+
+        hop_le = (
+            (not co_trich_dan_ao)
+            and (not co_xung_dot_thoi_gian)
+            and (diem_so_lieu >= 0.8)
+            and (not thieu_trich_dan_bat_buoc)
+        )
 
         return KetQuaKiemChungTrichDan(
             hop_le=hop_le,

@@ -194,6 +194,20 @@ def sign_pqc_hybrid_envelope(
     }
 
 
+PQC_E2EE_ALLOWED_KEYS = frozenset(
+    {
+        "version",
+        "alg",
+        "key_id",
+        "ephemeral_x25519_pk",
+        "mlkem768_ct",
+        "nonce",
+        "ciphertext",
+        "aad",
+    }
+)
+
+
 def verify_pqc_hybrid_envelope(
     envelope: Dict[str, Any],
     expected_ed25519_pub_hex: str,
@@ -201,10 +215,14 @@ def verify_pqc_hybrid_envelope(
     expected_envelope_type: str = "license",
 ) -> Tuple[bool, Any]:
     """Xác thực nghiêm ngặt phong bì `pqc-hybrid-v4`: CẢ HAI chữ ký `Ed25519` và `ML-DSA-65` phải hợp lệ."""
+    # Re-raise RuntimeError if cryptography>=46 / OpenSSL 3.5+ is missing (never swallow as signature mismatch)
+    c = _load_pqc_primitives()
     try:
-        c = _load_pqc_primitives()
         if not isinstance(envelope, dict):
             return False, "Invalid pqc-hybrid-v4 envelope: expected JSON object."
+        ver = envelope.get("version")
+        if type(ver) is not int or ver != 4:
+            return False, f"Unexpected pqc-hybrid-v4 envelope version: {ver!r}"
         if envelope.get("scheme") != PQC_HYBRID_SCHEME:
             return False, f"Unexpected scheme: {envelope.get('scheme')!r}"
         env_type = str(envelope.get("envelope_type") or "")
@@ -408,8 +426,16 @@ def pqc_open_bytes(
 ) -> bytes:
     """Giải mã phong bì hậu lượng tử `X25519 + ML-KEM-768 + HKDF-SHA256 + AES-256-GCM`."""
     c = _load_pqc_primitives()
-    if not isinstance(envelope, dict) or envelope.get("alg") != PQC_E2EE_ALG:
-        raise ValueError(f"Unsupported PQC E2EE envelope alg: {envelope.get('alg') if isinstance(envelope, dict) else None!r}")
+    if not isinstance(envelope, dict):
+        raise ValueError("Invalid PQC E2EE envelope: expected JSON object.")
+    unexpected_keys = sorted(set(envelope.keys()) - PQC_E2EE_ALLOWED_KEYS)
+    if unexpected_keys:
+        raise ValueError(f"Unexpected top-level keys in PQC E2EE envelope: {unexpected_keys}")
+    ver = envelope.get("version")
+    if type(ver) is not int or ver != 1:
+        raise ValueError(f"Unsupported PQC E2EE envelope version: {ver!r}")
+    if envelope.get("alg") != PQC_E2EE_ALG:
+        raise ValueError(f"Unsupported PQC E2EE envelope alg: {envelope.get('alg')!r}")
 
     eph_x_raw = _b64d(envelope.get("ephemeral_x25519_pk", ""))
     kem_ct = _b64d(envelope.get("mlkem768_ct", ""))

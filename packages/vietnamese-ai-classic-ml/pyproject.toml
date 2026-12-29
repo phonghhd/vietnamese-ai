@@ -5,14 +5,11 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "vietnamese-ai-classic-ml"
 version = "31.3.0"
-description = "Gói mở rộng Học máy cổ điển tiếng Việt (PhanLoai, HoiQuy, PhanCum, MangNron)"
+description = "Meta-package mở rộng Học máy cổ điển tiếng Việt (PhanLoai, HoiQuy, PhanCum, MangNron) — zero file-ownership collision"
 license = {text = "MIT"}
 requires-python = ">=3.8"
 dependencies = [
-    "vietnamese-ai>=31.3.0,<32.0.0",
-    "numpy>=1.20.0,<3.0.0",
-    "scikit-learn>=1.0.0",
-    "pandas>=1.3.0",
+    "vietnamese-ai[classic-ml]>=31.3.0,<32.0.0",
 ]
 
 [project.optional-dependencies]
@@ -21,6 +18,5 @@ tabular = [
     "lightgbm>=4.0.0",
 ]
 
-[tool.setuptools.packages.find]
-where = ["../.."]
-include = ["vietnamese_ai.classic_ml*", "vietnamese_ai.models*"]
+[tool.setuptools]
+packages = []

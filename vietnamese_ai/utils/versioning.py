@@ -45,33 +45,33 @@ DANH_MUC_GOI_DOC_LAP: Dict[str, Dict[str, Any]] = {
         },
     },
     "vietnamese-ai-nlp": {
-        "vai_tro": "sub-package",
-        "mo_ta": "Lõi NLP tiếng Việt: BoTachTuTiengVietSieuToc, BoNhungVanBanSieuToc, GanNhanTuLoai, NER & PhoBERT",
+        "vai_tro": "meta-package",
+        "mo_ta": "Meta-package Lõi NLP tiếng Việt: BoTachTuTiengVietSieuToc, BoNhungVanBanSieuToc, GanNhanTuLoai, NER & PhoBERT — zero file-ownership collision",
         "phien_ban": PHIEN_BAN_CHUAN,
         "namespaces": ["vietnamese_ai.nlp", "vietnamese_ai.preprocessing.text"],
-        "phu_thuoc": ["vietnamese-ai>=31.3.0,<32.0.0", "numpy>=1.20.0,<3.0.0"],
+        "phu_thuoc": ["vietnamese-ai[nlp]>=31.3.0,<32.0.0"],
         "phu_thuoc_tuy_chon": {
             "vietnamese-nlp": ["underthesea>=6.0"],
             "phobert": ["transformers>=4.30.0", "torch>=2.0.0"],
         },
     },
     "vietnamese-ai-edge": {
-        "vai_tro": "sub-package",
-        "mo_ta": "Động cơ suy luận Zero-GPU Edge CPU: GGUF mmap, Q2_K/Q3_K/Q4_K/Q4_0/Q4_1/Q8_0, Swarm CPU LAN",
+        "vai_tro": "meta-package",
+        "mo_ta": "Meta-package suy luận Zero-GPU Edge CPU: GGUF mmap, Q2_K/Q3_K/Q4_K/Q4_0/Q4_1/Q8_0, Swarm CPU LAN — zero file-ownership collision",
         "phien_ban": PHIEN_BAN_CHUAN,
         "namespaces": ["vietnamese_ai.edge", "vietnamese_ai.core.edge"],
-        "phu_thuoc": ["vietnamese-ai>=31.3.0,<32.0.0", "numpy>=1.20.0,<3.0.0"],
+        "phu_thuoc": ["vietnamese-ai[edge]>=31.3.0,<32.0.0"],
         "phu_thuoc_tuy_chon": {
             "local-llm": ["llama-cpp-python>=0.2.0"],
             "export": ["onnxruntime>=1.16.0", "gguf>=0.6.0"],
         },
     },
     "vietnamese-ai-legal": {
-        "vai_tro": "sub-package",
-        "mo_ta": "RAG Hành chính & Pháp lý Việt Nam: Hierarchy-Preserving Chunking, OCR/PDF/DOCX Parser & Legal Prompts",
+        "vai_tro": "meta-package",
+        "mo_ta": "Meta-package RAG Hành chính & Pháp lý Việt Nam: Hierarchy-Preserving Chunking, OCR/PDF/DOCX Parser & Legal Prompts — zero file-ownership collision",
         "phien_ban": PHIEN_BAN_CHUAN,
         "namespaces": ["vietnamese_ai.rag.legal", "vietnamese_ai.legal", "vietnamese_ai.legal.rag"],
-        "phu_thuoc": ["vietnamese-ai>=31.3.0,<32.0.0", "numpy>=1.20.0,<3.0.0"],
+        "phu_thuoc": ["vietnamese-ai[legal-rag]>=31.3.0,<32.0.0"],
         "phu_thuoc_tuy_chon": {
             "ocr-pdf": [
                 "pypdf>=3.0.0",
@@ -83,26 +83,35 @@ DANH_MUC_GOI_DOC_LAP: Dict[str, Dict[str, Any]] = {
         },
     },
     "vietnamese-ai-zkml": {
-        "vai_tro": "sub-package",
-        "mo_ta": "Mật mã học xác thực suy luận AI: CayMerkleSuyLuan, Schnorr/Fiat-Shamir RFC 5114 & KiemToanMatMa",
+        "vai_tro": "meta-package",
+        "mo_ta": "Meta-package Mật mã học xác thực suy luận AI: CayMerkleSuyLuan, Schnorr/Fiat-Shamir RFC 5114 & KiemToanMatMa — zero file-ownership collision",
         "phien_ban": PHIEN_BAN_CHUAN,
         "namespaces": ["vietnamese_ai.crypto", "vietnamese_ai.zkml"],
-        "phu_thuoc": ["vietnamese-ai>=31.3.0,<32.0.0", "numpy>=1.20.0,<3.0.0"],
+        "phu_thuoc": ["vietnamese-ai[zkml]>=31.3.0,<32.0.0"],
         "phu_thuoc_tuy_chon": {},
     },
     "vietnamese-ai-classic-ml": {
-        "vai_tro": "sub-package",
-        "mo_ta": "Gói mở rộng Học máy cổ điển tiếng Việt (PhanLoai, HoiQuy, PhanCum, MangNron)",
+        "vai_tro": "meta-package",
+        "mo_ta": "Meta-package mở rộng Học máy cổ điển tiếng Việt (PhanLoai, HoiQuy, PhanCum, MangNron) — zero file-ownership collision",
         "phien_ban": PHIEN_BAN_CHUAN,
         "namespaces": ["vietnamese_ai.classic_ml", "vietnamese_ai.models"],
         "phu_thuoc": [
-            "vietnamese-ai>=31.3.0,<32.0.0",
-            "numpy>=1.20.0,<3.0.0",
-            "scikit-learn>=1.0.0",
-            "pandas>=1.3.0",
+            "vietnamese-ai[classic-ml]>=31.3.0,<32.0.0",
         ],
         "phu_thuoc_tuy_chon": {
             "tabular": ["xgboost>=2.0.0", "lightgbm>=4.0.0"],
+        },
+    },
+    "vietnamese-ai-labs": {
+        "vai_tro": "labs-staging",
+        "mo_ta": "Gói nghiên cứu & nguyên mẫu thử nghiệm tách từ lõi vietnamese-ai theo lộ trình v32.0 (mobile, federated, salm, distributed, ssm, evonet_os, web3, paged_attention, deep_research)",
+        "phien_ban": PHIEN_BAN_CHUAN,
+        "namespaces": [],
+        "phu_thuoc": ["vietnamese-ai>=31.3.0,<33.0.0", "numpy>=1.20.0,<3.0.0"],
+        "phu_thuoc_tuy_chon": {
+            "mobile": ["psutil>=5.9.0", "pillow>=9.0.0", "websockets>=11.0", "onnxruntime>=1.16.0"],
+            "web3": ["requests>=2.25.0"],
+            "research": ["torch>=2.0.0", "transformers>=4.30.0"],
         },
     },
 }
@@ -231,7 +240,13 @@ class QuanLyPhatHanhGoi:
         if opt_blocks:
             opt_section = "\n[project.optional-dependencies]\n" + "\n".join(opt_blocks) + "\n"
 
-        includes = ", ".join(f'"{ns}*"' for ns in thong_tin["namespaces"])
+        setuptools_block = "[tool.setuptools]\npackages = []\n"
+        if ten_goi == "vietnamese-ai":
+            includes = ", ".join(f'"{ns}*"' for ns in thong_tin["namespaces"])
+            setuptools_block = (
+                "[tool.setuptools.packages.find]\n"
+                f"include = [{includes}]\n"
+            )
         return (
             "[build-system]\n"
             'requires = ["setuptools>=68.0", "wheel"]\n'
@@ -246,9 +261,7 @@ class QuanLyPhatHanhGoi:
             f"{deps_lines}\n"
             "]\n"
             f"{opt_section}\n"
-            "[tool.setuptools.packages.find]\n"
-            'where = ["../.."]\n'
-            f"include = [{includes}]\n"
+            f"{setuptools_block}"
         )
 
     @classmethod
@@ -282,9 +295,12 @@ class QuanLyPhatHanhGoi:
 
         setup_path = goc / "setup.py"
         if setup_path.exists():
-            m = re.search(r'version\s*=\s*"([^"]+)"', setup_path.read_text(encoding="utf-8"))
+            setup_txt = setup_path.read_text(encoding="utf-8")
+            m = re.search(r'version\s*=\s*"([^"]+)"', setup_txt)
             if m:
                 cac_nguon["setup.py"] = m.group(1)
+            elif "pyproject.toml" in setup_txt and "pyproject.toml" in cac_nguon:
+                cac_nguon["setup.py"] = cac_nguon["pyproject.toml"]
 
         packages_dir = goc / "packages"
         if packages_dir.exists():

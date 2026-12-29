@@ -178,7 +178,7 @@ def test_tai_gguf_range_resume_sha256_va_chong_tep_hong(tmp_path: Path) -> None:
                 )
             },
         )
-        hub = QuanLyMoHinhEdge(thu_muc_luu=cache_dir, danh_muc_bo_sung={"mini-vi": custom_model})
+        hub = QuanLyMoHinhEdge(thu_muc_luu=cache_dir, danh_muc_bo_sung={"mini-vi": custom_model}, allow_private_url=True)
 
         part_file = cache_dir / "mini-vi-q4.gguf.part"
         part_file.write_bytes(gguf_bytes[: len(gguf_bytes) // 3])
@@ -233,7 +233,7 @@ def test_edge_engine_phan_giai_bi_danh_rag_phap_ly_va_native_bridge(
     monkeypatch.setenv("VAI_MODELS_DIR", str(cache_dir))
 
     try:
-        hub = QuanLyMoHinhEdge(thu_muc_luu=cache_dir)
+        hub = QuanLyMoHinhEdge(thu_muc_luu=cache_dir, allow_private_url=True)
         hub.tai_mo_hinh(f"{base_url}/qwen2.5-3b-instruct-q4_k_m.gguf", chay_that=True)
 
         engine = DongCoSuyLuanEdge(duong_dan_mo_hinh="qwen2.5-3b-instruct-q4_k_m.gguf", do_dai_toi_da=16)

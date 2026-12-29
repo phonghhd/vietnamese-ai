@@ -35,6 +35,14 @@ BAN_DO_MODULAR: Dict[str, Dict[str, Any]] = {
         ],
     },
     "extensions": {
+        "vision_onnx": {
+            "module_goc": "vietnamese_ai.vision.detectors",
+            "namespace": "vietnamese_ai.vision.detectors",
+            "extra": "vision-onnx",
+            "trang_thai": TrangThaiTinhNang.EXTENSION,
+            "mo_ta": "Phát hiện khuôn mặt (YuNet/SCRFD ONNX + MTCNN kế thừa), vật thể/bố cục YOLO11/DocLayout-YOLO ONNX & Che PII Hình Ảnh (NĐ 13).",
+            "cong_cu_ngoai": ["onnxruntime>=1.16.0 (cho suy luận YuNet/SCRFD/YOLO ONNX sản xuất; có dự phòng Skin-BFS / Layout-BFS thuần NumPy)"],
+        },
         "vision": {
             "module_goc": "vietnamese_ai.vision",
             "namespace": "vietnamese_ai.extensions.vision",
@@ -97,10 +105,19 @@ BAN_DO_MODULAR: Dict[str, Dict[str, Any]] = {
             ],
         },
         "web3": {
-            "module_goc": "vietnamese_ai.edge",
+            "module_goc": "vietnamese_ai.edge.p2p_network",
             "namespace": "vietnamese_ai.extensions.web3",
             "extra": "web3",
             "trang_thai": TrangThaiTinhNang.SIMULATED,
+            "mo_ta": "Mạng P2P/Tokenomics & namespace Web3 mô phỏng; tách sang vietnamese-ai-labs ở v32.0.",
+            "cong_cu_ngoai": [],
+        },
+        "edge_simulated_nodes": {
+            "module_goc": "vietnamese_ai.edge.wasm_node / vietnamese_ai.edge.webxr_node / vietnamese_ai.edge.tee_zkp_node",
+            "namespace": "vietnamese_ai.extensions.web3",
+            "extra": "web3",
+            "trang_thai": TrangThaiTinhNang.SIMULATED,
+            "mo_ta": "Các nguyên mẫu nút Edge mô phỏng (WASM/WebXR/TEE-ZKP); lên lịch lưu trữ/tách sang vietnamese-ai-labs ở v32.0.",
             "cong_cu_ngoai": [],
         },
         "robotics": {
@@ -206,6 +223,78 @@ BAN_DO_MODULAR: Dict[str, Dict[str, Any]] = {
             "mo_ta": "Nguyên mẫu lớp điều phối tác nhân AI ở không gian người dùng Python (KHÔNG phải nhân hệ điều hành/OS kernel).",
             "cong_cu_ngoai": [],
         },
+        "audio": {
+            "module_goc": "vietnamese_ai.audio",
+            "namespace": "vietnamese_ai.audio",
+            "extra": "audio",
+            "trang_thai": TrangThaiTinhNang.EXTENSION,
+            "mo_ta": "Xử lý tiếng nói tiếng Việt (ASR Faster-Whisper, TTS 6 thanh điệu, VAD & WebRTC Voice Bridge).",
+            "cong_cu_ngoai": ["faster-whisper / edge-tts (tùy chọn cho ASR/TTS thần kinh)"],
+        },
+        "automl": {
+            "module_goc": "vietnamese_ai.automl",
+            "namespace": "vietnamese_ai.automl",
+            "extra": "ml",
+            "trang_thai": TrangThaiTinhNang.EXTENSION,
+            "mo_ta": "Tự động chọn mô hình, tối ưu siêu tham số và tìm kiếm kiến trúc nhẹ (AutoML/NAS).",
+            "cong_cu_ngoai": ["scikit-learn (khuyến nghị)"],
+        },
+        "export": {
+            "module_goc": "vietnamese_ai.export",
+            "namespace": "vietnamese_ai.export",
+            "extra": "export",
+            "trang_thai": TrangThaiTinhNang.EXTENSION,
+            "mo_ta": "Xuất mô hình sang định dạng ONNX và GGUF cho triển khai Edge/CPU.",
+            "cong_cu_ngoai": ["onnxruntime / skl2onnx / gguf (tùy chọn)"],
+        },
+        "embeddings": {
+            "module_goc": "vietnamese_ai.embeddings",
+            "namespace": "vietnamese_ai.embeddings",
+            "extra": "nlp",
+            "trang_thai": TrangThaiTinhNang.EXTENSION,
+            "mo_ta": "Nhúng từ vựng tiếng Việt cổ điển (Word2Vec, FastText).",
+            "cong_cu_ngoai": [],
+        },
+        "interpretability": {
+            "module_goc": "vietnamese_ai.interpretability",
+            "namespace": "vietnamese_ai.interpretability",
+            "extra": "ml",
+            "trang_thai": TrangThaiTinhNang.EXTENSION,
+            "mo_ta": "Giải thích tầm quan trọng đặc trưng và quyết định mô hình học máy.",
+            "cong_cu_ngoai": [],
+        },
+        "visualization": {
+            "module_goc": "vietnamese_ai.visualization",
+            "namespace": "vietnamese_ai.visualization",
+            "extra": "viz",
+            "trang_thai": TrangThaiTinhNang.EXTENSION,
+            "mo_ta": "Trực quan hóa dữ liệu, ma trận nhầm lẫn và đường cong huấn luyện.",
+            "cong_cu_ngoai": ["matplotlib>=3.4.0"],
+        },
+        "experiment_tracking": {
+            "module_goc": "vietnamese_ai.experiment_tracking",
+            "namespace": "vietnamese_ai.experiment_tracking",
+            "extra": "tracking",
+            "trang_thai": TrangThaiTinhNang.EXTENSION,
+            "mo_ta": "Theo dõi thí nghiệm, chỉ số huấn luyện và tích hợp MLflow tùy chọn.",
+            "cong_cu_ngoai": ["mlflow>=2.8.0 (tùy chọn)"],
+        },
+        "compression": {
+            "module_goc": "vietnamese_ai.compression",
+            "namespace": "vietnamese_ai.compression",
+            "extra": "ml",
+            "trang_thai": TrangThaiTinhNang.EXTENSION,
+            "mo_ta": "Cắt tỉa (pruning), chưng cất (distillation) và tối ưu nén mô hình trên CPU.",
+            "cong_cu_ngoai": [],
+        },
+        "extensions_router": {
+            "module_goc": "vietnamese_ai.extensions",
+            "namespace": "vietnamese_ai.extensions",
+            "extra": "core",
+            "trang_thai": TrangThaiTinhNang.EXTENSION,
+            "mo_ta": "Bộ định tuyến không gian tên lazy-load cho các nhóm mở rộng tùy chọn.",
+            "cong_cu_ngoai": [],
+        },
     },
 }
 
@@ -270,15 +359,25 @@ def bao_cao_ranh_gioi_he_thong() -> Dict[str, Any]:
             "ten": "Kho Tri Thức Bền Vững `.vaidb` (SQLite WAL + FTS5 + Vector + AES-256-GCM + Row-Level Tenant Isolation)",
             "module": "vietnamese_ai.rag.vaidb_store",
         },
+        {"ten": "Kho Tri Thức & Hệ Thống Truy Hồi RAG (`.vaidb`, Vector Store, Hybrid Search)", "module": "vietnamese_ai.rag / vietnamese_ai.legal"},
         {"ten": "RAG Pháp Lý 100 Điều Khoản, Hiệu Lực, Đồ Thị Luật & Rà Soát Hợp Đồng `.docx`", "module": "vietnamese_ai.rag.legal"},
         {"ten": "Ngữ Nghĩa Đồng Nghĩa Tiếng Việt & ONNX CPU Embedder/Reranker", "module": "vietnamese_ai.rag.onnx_semantic"},
-        {"ten": "Zero-GPU Edge GGUF Hub (`vai pull`) & 3-Tầng Runtime", "module": "vietnamese_ai.edge.model_hub / native_inference"},
-        {"ten": "Remote GPU Burst Flywheel (Modal / SSH / Local) + Eval Gate", "module": "vietnamese_ai.fine_tuning.remote_gpu / eval_gate"},
-        {"ten": "Tường Lửa AI, Ẩn PII, Phòng Thủ Dữ Liệu & Khử Độc Ảnh CDR", "module": "vietnamese_ai.security"},
+        {"ten": "Zero-GPU Edge GGUF Hub (`vai pull`) & 3-Tầng Runtime", "module": "vietnamese_ai.edge / vietnamese_ai.edge.model_hub / vietnamese_ai.edge.native_inference"},
+        {"ten": "Remote GPU Burst Flywheel (Modal / SSH / Local) + Eval Gate", "module": "vietnamese_ai.fine_tuning.remote_gpu / vietnamese_ai.fine_tuning.eval_gate"},
+        {"ten": "Tường Lửa AI, Ẩn PII, Phòng Thủ Anti-Agent (Indirect Injection & MCP Guard) & Khử Độc Ảnh CDR", "module": "vietnamese_ai.security"},
+        {
+            "ten": "Thị Giác Máy Tính Cạnh Thuần NumPy (BFS/DFS, Bố Cục Tài Liệu, CNN Giải Tích & Multimodal .vaidb)",
+            "module": "vietnamese_ai.vision.image_ops / vietnamese_ai.vision.cnn / vietnamese_ai.rag.multimodal.vaidb_multimodal",
+        },
         {"ten": "Mật Mã Hậu Lượng Tử Lai FIPS 203/204 (`ML-KEM-768` + `ML-DSA-65`)", "module": "vietnamese_ai.crypto.pqc"},
-        {"ten": "MCP Server Chuẩn `stdio` & `HTTP/SSE` Cho IDE", "module": "vietnamese_ai.agents.mcp_transport"},
+        {"ten": "MCP Server Chuẩn `stdio` & `HTTP/SSE` & Tác Nhân Công Cụ Sản Xuất", "module": "vietnamese_ai.agents"},
+        {"ten": "Giao Diện Dòng Lệnh CLI (`vai`), REST/FastAPI Server, Serving & Sandbox An Toàn", "module": "vietnamese_ai.cli / vietnamese_ai.api / vietnamese_ai.sandbox / vietnamese_ai.serving"},
         {"ten": "Bộ Kết Nối Kênh Zalo OA & Telegram Bot", "module": "vietnamese_ai.connectors"},
         {"ten": "Web Studio Dashboard & Chat Đa Phiên Workspace SQLite + RBAC", "module": "vietnamese_ai.ui"},
+        {"ten": "Tiền Xử Lý Dữ Liệu, Prompt Guardrails & Gia Cố Vận Hành (Circuit Breaker / Health / Metrics)", "module": "vietnamese_ai.preprocessing / vietnamese_ai.prompts / vietnamese_ai.production"},
+        {"ten": "Hệ Sinh Thái V-Plugin 2.0 (AST Sandbox), Domain Plugins & Giải Pháp 1-Click Pháp Lý/Trích Xuất", "module": "vietnamese_ai.plugin / vietnamese_ai.plugins / vietnamese_ai.solutions"},
+        {"ten": "Đo Kiểm Khoa Học Tái Lập, DAG Workflow, Giám Sát Phần Cứng & Model Registry", "module": "vietnamese_ai.benchmark / vietnamese_ai.workflow / vietnamese_ai.monitor / vietnamese_ai.registry"},
+        {"ten": "Nền Tảng Doanh Nghiệp (RBAC/Audit), DataLake/DVC, Realtime, Cluster Orchestrator, Desktop Portable & Studio Builder", "module": "vietnamese_ai.enterprise / vietnamese_ai.datalake / vietnamese_ai.realtime / vietnamese_ai.orchestrator / vietnamese_ai.portable / vietnamese_ai.studio"},
     ]
 
     optional_extensions: List[Dict[str, Any]] = []
@@ -317,6 +416,20 @@ def _match_module_prefix(target: str, candidate: str) -> bool:
     return t == c or t.startswith(f"{c}.")
 
 
+def _expand_module_list(raw_spec: str) -> List[str]:
+    """Tách chuỗi module phân cách bằng '/' và tự mở rộng tên ngắn theo prefix trước đó."""
+    parts = [p.strip() for p in str(raw_spec or "").split("/") if p.strip()]
+    expanded: List[str] = []
+    base_pkg = ""
+    for p in parts:
+        if "." in p:
+            expanded.append(p)
+            base_pkg = p.rsplit(".", 1)[0]
+        elif base_pkg:
+            expanded.append(f"{base_pkg}.{p}")
+    return expanded
+
+
 def kiem_tra_san_sang_production(module_name: str) -> Dict[str, Any]:
     """Kiểm tra minh bạch xem một module `vietnamese_ai.*` thuộc tầng Production Core, Extension hay Experimental/Simulated."""
     clean = str(module_name or "").strip()
@@ -348,7 +461,9 @@ def kiem_tra_san_sang_production(module_name: str) -> Dict[str, Any]:
 
     report = bao_cao_ranh_gioi_he_thong()
     for item in report["experimental_or_simulated"]:
-        prefixes = [str(item.get("module") or ""), str(item.get("namespace") or "")]
+        prefixes = _expand_module_list(str(item.get("module") or "")) + _expand_module_list(
+            str(item.get("namespace") or "")
+        )
         if any(p and _match_module_prefix(clean, p) for p in prefixes):
             tt = str(item["trang_thai"])
             return {
@@ -366,17 +481,7 @@ def kiem_tra_san_sang_production(module_name: str) -> Dict[str, Any]:
             }
 
     for item in report["core_production"]:
-        raw_mod = str(item.get("module") or "")
-        parts = [p.strip() for p in raw_mod.split("/") if p.strip()]
-        # Resolve shorthand second parts like "vietnamese_ai.edge.model_hub / native_inference"
-        expanded: List[str] = []
-        base_pkg = ""
-        for p in parts:
-            if "." in p:
-                expanded.append(p)
-                base_pkg = p.rsplit(".", 1)[0]
-            elif base_pkg:
-                expanded.append(f"{base_pkg}.{p}")
+        expanded = _expand_module_list(str(item.get("module") or ""))
         if any(_match_module_prefix(clean, p) for p in expanded):
             return {
                 "module": clean,
@@ -401,7 +506,9 @@ def kiem_tra_san_sang_production(module_name: str) -> Dict[str, Any]:
             }
 
     for item in report["optional_extensions"]:
-        prefixes = [str(item.get("module") or ""), str(item.get("namespace") or "")]
+        prefixes = _expand_module_list(str(item.get("module") or "")) + _expand_module_list(
+            str(item.get("namespace") or "")
+        )
         if any(p and _match_module_prefix(clean, p) for p in prefixes):
             return {
                 "module": clean,
@@ -425,12 +532,409 @@ def kiem_tra_san_sang_production(module_name: str) -> Dict[str, Any]:
     }
 
 
+DANH_MUC_LOI_THOI_V32: List[Dict[str, str]] = [
+    {
+        "module": "vietnamese_ai.federated",
+        "path_rel": "federated",
+        "deprecated_since": "31.2.0",
+        "removal_target": "32.0.0",
+        "hanh_dong": "extract_to_vietnamese_ai_labs",
+        "thay_the": "vietnamese-ai-labs (hoặc PyTorch Distributed / Flower / Ray Train cho học liên kết thực tế)",
+        "ly_do": "Nguyên mẫu mô phỏng vòng đồng bộ trên 1 tiến trình Python, không thuộc lõi sản xuất.",
+    },
+    {
+        "module": "vietnamese_ai.salm",
+        "path_rel": "salm",
+        "deprecated_since": "31.2.0",
+        "removal_target": "32.0.0",
+        "hanh_dong": "extract_to_vietnamese_ai_labs",
+        "thay_the": "vietnamese_ai.agents.refinement & vietnamese_ai.fine_tuning (DPO/GRPO/ViAlign-SafeLoop)",
+        "ly_do": "Nguyên mẫu nghiên cứu State-Augmented LM; tách sang vietnamese-ai-labs (SelfRefine/SelfConsistency đã chuyển vào vietnamese_ai.agents.refinement).",
+    },
+    {
+        "module": "vietnamese_ai.distributed",
+        "path_rel": "distributed",
+        "deprecated_since": "31.3.0",
+        "removal_target": "32.0.0",
+        "hanh_dong": "extract_to_vietnamese_ai_labs",
+        "thay_the": "vietnamese_ai.fine_tuning.remote_gpu (hoặc PyTorch Distributed / NCCL)",
+        "ly_do": "Nguyên mẫu Ring Attention / FSDP / Zero-Offload thuần NumPy phục vụ nghiên cứu, tách sang vietnamese-ai-labs.",
+    },
+    {
+        "module": "vietnamese_ai.ssm",
+        "path_rel": "ssm",
+        "deprecated_since": "31.3.0",
+        "removal_target": "32.0.0",
+        "hanh_dong": "extract_to_vietnamese_ai_labs",
+        "thay_the": "vietnamese_ai.transformer.gpt_model & vietnamese_ai.edge.native_inference",
+        "ly_do": "Nguyên mẫu State Space Model (Mamba/Jamba) thuần NumPy cho thử nghiệm thuật toán, tách sang vietnamese-ai-labs.",
+    },
+    {
+        "module": "vietnamese_ai.edge.wasm_node",
+        "path_rel": "edge/wasm_node.py",
+        "deprecated_since": "31.2.0",
+        "removal_target": "32.0.0",
+        "hanh_dong": "archive_in_v32",
+        "thay_the": "vietnamese_ai.edge.native_inference (GGUF/ONNX Runtime)",
+        "ly_do": "Trình sinh khung WASM thử nghiệm; lõi suy luận thật dùng Rust/ONNX/llama.cpp.",
+    },
+    {
+        "module": "vietnamese_ai.edge.webxr_node",
+        "path_rel": "edge/webxr_node.py",
+        "deprecated_since": "31.2.0",
+        "removal_target": "32.0.0",
+        "hanh_dong": "archive_in_v32",
+        "thay_the": "vietnamese_ai.vision (Edge Vision BFS/DFS + ONNX Hub)",
+        "ly_do": "Mô phỏng spatial WebXR không thuộc trọng tâm doanh nghiệp AI tiếng Việt.",
+    },
+    {
+        "module": "vietnamese_ai.edge.tee_zkp_node",
+        "path_rel": "edge/tee_zkp_node.py",
+        "deprecated_since": "31.2.0",
+        "removal_target": "32.0.0",
+        "hanh_dong": "archive_in_v32",
+        "thay_the": "vietnamese_ai.crypto.pqc (NIST FIPS 203 ML-KEM-768 + FIPS 204 ML-DSA-65)",
+        "ly_do": "Mô phỏng enclave TEE/ZKP mức Python; thay bằng mật mã hậu lượng tử thật.",
+    },
+    {
+        "module": "vietnamese_ai.mobile.deployment",
+        "path_rel": "mobile/deployment.py",
+        "deprecated_since": "31.3.0",
+        "removal_target": "32.0.0",
+        "hanh_dong": "extract_to_vietnamese_ai_labs",
+        "thay_the": "vietnamese_ai.export.onnx_export & vietnamese_ai.export.gguf",
+        "ly_do": "Khung đóng gói triển khai di động (TFLite/CoreML/ExecuTorch) phụ thuộc SDK ngoài, tách sang vietnamese-ai-labs.",
+    },
+    {
+        "module": "vietnamese_ai.mobile.mobile_tools",
+        "path_rel": "mobile/mobile_tools.py",
+        "deprecated_since": "31.2.0",
+        "removal_target": "32.0.0",
+        "hanh_dong": "extract_to_vietnamese_ai_labs",
+        "thay_the": "vietnamese_ai.portable.desktop_packager & vietnamese_ai.export.onnx_export",
+        "ly_do": "Trình xuất khung di động phụ thuộc SDK ngoài (Xcode/NDK), tách sang vietnamese-ai-labs.",
+    },
+    {
+        "module": "vietnamese_ai.mobile.sdk_generator",
+        "path_rel": "mobile/sdk_generator.py",
+        "deprecated_since": "31.3.0",
+        "removal_target": "32.0.0",
+        "hanh_dong": "extract_to_vietnamese_ai_labs",
+        "thay_the": "vietnamese_ai.portable.desktop_packager",
+        "ly_do": "Trình sinh khung dự án Flutter/React Native thử nghiệm, tách sang vietnamese-ai-labs.",
+    },
+    {
+        "module": "vietnamese_ai.mobile.bridge",
+        "path_rel": "mobile/bridge.py",
+        "deprecated_since": "31.3.0",
+        "removal_target": "32.0.0",
+        "hanh_dong": "extract_to_vietnamese_ai_labs",
+        "thay_the": "vietnamese_ai.api.fastapi_server",
+        "ly_do": "Cầu nối WebSocket di động thử nghiệm, tách sang vietnamese-ai-labs.",
+    },
+    {
+        "module": "vietnamese_ai.mobile.browser_copilot",
+        "path_rel": "mobile/browser_copilot.py",
+        "deprecated_since": "31.3.0",
+        "removal_target": "32.0.0",
+        "hanh_dong": "extract_to_vietnamese_ai_labs",
+        "thay_the": "vietnamese_ai.ui.studio_dashboard",
+        "ly_do": "Nguyên mẫu tiện ích trình duyệt thử nghiệm, tách sang vietnamese-ai-labs.",
+    },
+    {
+        "module": "vietnamese_ai.plugin.market_predictor",
+        "path_rel": "plugin/market_predictor.py",
+        "deprecated_since": "31.2.0",
+        "removal_target": "32.0.0",
+        "hanh_dong": "remove_legacy_shims",
+        "thay_the": "vietnamese_ai.plugins.finance.market_predictor",
+        "ly_do": "Lớp shim tương thích ngược cũ (giữ nguyên plugin_base & plugin_manager trong lõi).",
+    },
+    {
+        "module": "vietnamese_ai.plugin.market_feed",
+        "path_rel": "plugin/market_feed.py",
+        "deprecated_since": "31.2.0",
+        "removal_target": "32.0.0",
+        "hanh_dong": "remove_legacy_shims",
+        "thay_the": "vietnamese_ai.plugins.finance.market_feed",
+        "ly_do": "Lớp shim tương thích ngược cũ (chuyển sang vietnamese_ai.plugins.finance.market_feed).",
+    },
+    {
+        "module": "vietnamese_ai.plugin.micro_features",
+        "path_rel": "plugin/micro_features.py",
+        "deprecated_since": "31.2.0",
+        "removal_target": "32.0.0",
+        "hanh_dong": "remove_legacy_shims",
+        "thay_the": "vietnamese_ai.plugins.finance.micro_features",
+        "ly_do": "Lớp shim tương thích ngược cũ (chuyển sang vietnamese_ai.plugins.finance.micro_features).",
+    },
+    {
+        "module": "vietnamese_ai.plugin.quant_indicators",
+        "path_rel": "plugin/quant_indicators.py",
+        "deprecated_since": "31.2.0",
+        "removal_target": "32.0.0",
+        "hanh_dong": "remove_legacy_shims",
+        "thay_the": "vietnamese_ai.plugins.finance.quant_indicators",
+        "ly_do": "Lớp shim tương thích ngược cũ (chuyển sang vietnamese_ai.plugins.finance.quant_indicators).",
+    },
+    {
+        "module": "vietnamese_ai.serving.paged_attention",
+        "path_rel": "serving/paged_attention.py",
+        "deprecated_since": "31.2.0",
+        "removal_target": "32.0.0",
+        "hanh_dong": "extract_to_vietnamese_ai_labs",
+        "thay_the": "vietnamese_ai.serving.continuous_batching & vietnamese_ai.api.gateway (hoặc vLLM / llama-server)",
+        "ly_do": "Mô phỏng phân trang KV-cache giáo dục; production dùng vLLM/llama.cpp.",
+    },
+    {
+        "module": "vietnamese_ai.extensions.web3",
+        "path_rel": "extensions/web3",
+        "deprecated_since": "31.2.0",
+        "removal_target": "32.0.0",
+        "hanh_dong": "archive_in_v32",
+        "thay_the": "vietnamese_ai.crypto.pqc + vietnamese_ai.security.verifiable_inference",
+        "ly_do": "Namespace mô phỏng Web3 cũ không nằm trong lõi sản xuất.",
+    },
+]
+
+V32_DEPRECATION_REGISTRY = DANH_MUC_LOI_THOI_V32
+
+
+def _audit_lazy_exports_file(
+    init_file: Any,
+    pkg_root: Any,
+    deprecated_prefixes: tuple[str, ...],
+) -> List[Dict[str, str]]:
+    """Quét AST các bảng `_LAZY_IMPORTS` / `_LAZY` trong tệp `__init__.py` để liệt kê biểu tượng cần dọn ở v32."""
+    import ast
+
+    ket_qua: List[Dict[str, str]] = []
+    if not init_file.is_file():
+        return ket_qua
+    try:
+        tree = ast.parse(init_file.read_text(encoding="utf-8", errors="ignore"))
+    except SyntaxError:
+        return ket_qua
+
+    rel_path = str(init_file.relative_to(pkg_root))
+    for node in tree.body:
+        val_node = None
+        if isinstance(node, ast.Assign):
+            if any(
+                isinstance(t, ast.Name) and t.id in ("_LAZY_IMPORTS", "_LAZY")
+                for t in node.targets
+            ):
+                val_node = node.value
+        elif isinstance(node, ast.AnnAssign):
+            if isinstance(node.target, ast.Name) and node.target.id in ("_LAZY_IMPORTS", "_LAZY"):
+                val_node = node.value
+        if isinstance(val_node, ast.Dict):
+            for k_node, v_node in zip(val_node.keys, val_node.values):
+                if not isinstance(k_node, ast.Constant) or not isinstance(k_node.value, str):
+                    continue
+                if (
+                    isinstance(v_node, (ast.Tuple, ast.List))
+                    and len(v_node.elts) >= 2
+                    and isinstance(v_node.elts[0], ast.Constant)
+                    and isinstance(v_node.elts[0].value, str)
+                    and isinstance(v_node.elts[1], ast.Constant)
+                    and isinstance(v_node.elts[1].value, str)
+                ):
+                    target_mod = v_node.elts[0].value
+                    target_attr = v_node.elts[1].value
+                    if any(_match_module_prefix(target_mod, pref) for pref in deprecated_prefixes):
+                        ket_qua.append(
+                            {
+                                "tep": rel_path,
+                                "bieu_tuong": k_node.value,
+                                "module": target_mod,
+                                "thuoc_tinh": target_attr,
+                            }
+                        )
+    return ket_qua
+
+
+def bao_cao_don_dep_v32() -> Dict[str, Any]:
+    """Kiểm toán thực tế toàn bộ module lỗi thời cho kế hoạch tinh gọn lõi v32.0.0.
+
+    Đếm số tệp thật, số dòng mã nguồn (LOC) sẽ được tinh gọn khỏi lõi, quét AST toàn bộ
+    16 phân hệ Production (`agents`, `api`, `cli`, `connectors`, `core`, `crypto`, `edge`,
+    `legal`, `nlp`, `rag`, `sandbox`, `security`, `serving`, `ui`, `utils`, `vision`) để đảm bảo
+    KHÔNG có bất kỳ import nào phụ thuộc vào module `deprecated` v32, đồng thời kiểm toán riêng
+    các lazy-export trong `__init__.py` dưới trường `lazy_exports_can_don_dep`.
+    """
+    import ast
+    from pathlib import Path
+
+    pkg_root = Path(__file__).resolve().parents[1]
+    muc_chi_tiet: List[Dict[str, Any]] = []
+    tong_tep = 0
+    tong_loc = 0
+    seen_files: set[Path] = set()
+    deprecated_prefixes = tuple(item["module"] for item in DANH_MUC_LOI_THOI_V32)
+
+    for item in DANH_MUC_LOI_THOI_V32:
+        target = pkg_root / item["path_rel"]
+        files: List[Path] = []
+        if target.is_file():
+            files = [target]
+        elif target.is_dir():
+            files = sorted(p for p in target.rglob("*.py") if "__pycache__" not in p.parts)
+        loc = 0
+        for fpath in files:
+            try:
+                file_loc = len(fpath.read_text(encoding="utf-8", errors="ignore").splitlines())
+            except OSError:
+                file_loc = 0
+            loc += file_loc
+            if fpath not in seen_files:
+                seen_files.add(fpath)
+                tong_tep += 1
+                tong_loc += file_loc
+        muc_chi_tiet.append(
+            {
+                **item,
+                "ton_tai": bool(files),
+                "so_tep": len(files),
+                "so_dong_ma": loc,
+            }
+        )
+
+    # Quét AST kiểm tra sạch import trên TOÀN BỘ 16 phân hệ Production Core
+    production_dirs = (
+        "agents",
+        "api",
+        "cli",
+        "connectors",
+        "core",
+        "crypto",
+        "edge",
+        "legal",
+        "nlp",
+        "rag",
+        "sandbox",
+        "security",
+        "serving",
+        "ui",
+        "utils",
+        "vision",
+    )
+    vi_pham_import: List[Dict[str, Any]] = []
+    so_tep_core_da_quet = 0
+    for sub in production_dirs:
+        sub_dir = pkg_root / sub
+        if not sub_dir.is_dir():
+            continue
+        for py_file in sorted(sub_dir.rglob("*.py")):
+            if "__pycache__" in py_file.parts:
+                continue
+            rel_str = str(py_file.relative_to(pkg_root))
+            mod_self = "vietnamese_ai." + rel_str[:-3].replace("/", ".")
+            if mod_self.endswith(".__init__"):
+                mod_self = mod_self[:-9]
+            # Bỏ qua chính các tệp đã nằm trong danh mục deprecated v32
+            if any(_match_module_prefix(mod_self, pref) for pref in deprecated_prefixes):
+                continue
+            so_tep_core_da_quet += 1
+            try:
+                tree = ast.parse(py_file.read_text(encoding="utf-8", errors="ignore"))
+            except SyntaxError:
+                continue
+            pkg_parts = mod_self.split(".")
+            if py_file.name != "__init__.py":
+                pkg_parts = pkg_parts[:-1]
+            for node in ast.walk(tree):
+                if isinstance(node, ast.ImportFrom):
+                    resolved_mods: List[str] = []
+                    if node.level and node.level > 0:
+                        up = node.level - 1
+                        base = pkg_parts[: len(pkg_parts) - up] if up <= len(pkg_parts) else []
+                        if node.module:
+                            resolved_mods.append(".".join(base + [str(node.module)]))
+                        else:
+                            for alias in node.names:
+                                resolved_mods.append(".".join(base + [str(alias.name)]))
+                    elif node.module:
+                        resolved_mods.append(str(node.module))
+                    for mod_name in resolved_mods:
+                        if mod_name and any(_match_module_prefix(mod_name, pref) for pref in deprecated_prefixes):
+                            vi_pham_import.append(
+                                {
+                                    "tep": rel_str,
+                                    "dong": int(getattr(node, "lineno", 0)),
+                                    "import_loi_thoi": mod_name,
+                                }
+                            )
+                elif isinstance(node, ast.Import):
+                    for alias in node.names:
+                        if any(_match_module_prefix(alias.name, pref) for pref in deprecated_prefixes):
+                            vi_pham_import.append(
+                                {
+                                    "tep": rel_str,
+                                    "dong": int(getattr(node, "lineno", 0)),
+                                    "import_loi_thoi": alias.name,
+                                }
+                            )
+
+    # Kiểm toán riêng bảng lazy-export của __init__.py gốc và các __init__.py trong production_dirs
+    lazy_exports_can_don_dep: List[Dict[str, str]] = _audit_lazy_exports_file(
+        pkg_root / "__init__.py",
+        pkg_root,
+        deprecated_prefixes,
+    )
+    for sub in production_dirs:
+        lazy_exports_can_don_dep.extend(
+            _audit_lazy_exports_file(pkg_root / sub / "__init__.py", pkg_root, deprecated_prefixes)
+        )
+
+    return {
+        "phien_ban_muc_tieu": "32.0.0",
+        "tong_so_nhom_don_dep": len(muc_chi_tiet),
+        "tong_so_tep_tinh_gon": tong_tep,
+        "tong_so_dong_ma_tinh_gon": tong_loc,
+        "thu_muc_core_da_quet": list(production_dirs),
+        "so_tep_core_da_quet_ast": so_tep_core_da_quet,
+        "core_sach_khong_phu_thuoc_deprecated": len(vi_pham_import) == 0,
+        "vi_pham_import_trong_core": vi_pham_import,
+        "so_lazy_exports_can_don_dep": len(lazy_exports_can_don_dep),
+        "lazy_exports_can_don_dep": lazy_exports_can_don_dep,
+        "danh_sach_don_dep": muc_chi_tiet,
+    }
+
+
+def kiem_tra_tuong_thich_v32(module_name: str) -> Dict[str, Any]:
+    """Kiểm tra xem một tên module có nằm trong danh sách loại bỏ/tách ở v32.0.0 hay không."""
+    clean = str(module_name or "").strip()
+    for item in DANH_MUC_LOI_THOI_V32:
+        if _match_module_prefix(clean, item["module"]):
+            return {
+                "module": clean,
+                "tuong_thich_v32": False,
+                "deprecated_since": item["deprecated_since"],
+                "removal_target": item["removal_target"],
+                "thay_the": item["thay_the"],
+                "hanh_dong": item["hanh_dong"],
+            }
+    return {
+        "module": clean,
+        "tuong_thich_v32": True,
+        "deprecated_since": None,
+        "removal_target": None,
+        "thay_the": None,
+        "hanh_dong": "keep_in_core",
+    }
+
+
 __all__ = [
     "TrangThaiTinhNang",
     "BAN_DO_MODULAR",
+    "DANH_MUC_LOI_THOI_V32",
+    "V32_DEPRECATION_REGISTRY",
     "gan_nhan_tinh_nang",
     "lay_thong_tin_tinh_nang",
     "liet_ke_tinh_nang",
     "bao_cao_ranh_gioi_he_thong",
     "kiem_tra_san_sang_production",
+    "bao_cao_don_dep_v32",
+    "kiem_tra_tuong_thich_v32",
 ]

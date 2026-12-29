@@ -122,16 +122,19 @@ def test_p3_subpackages_depend_on_core_and_release_check_v31_2_0() -> None:
     assert vietnamese_ai.__version__ == "31.3.0"
     assert len(vietnamese_ai.__all__) == 349
 
-    for ten_goi in (
-        "vietnamese-ai-nlp",
-        "vietnamese-ai-edge",
-        "vietnamese-ai-legal",
-        "vietnamese-ai-zkml",
-        "vietnamese-ai-classic-ml",
-    ):
+    expected_meta_deps = {
+        "vietnamese-ai-nlp": '"vietnamese-ai[nlp]>=31.3.0,<32.0.0"',
+        "vietnamese-ai-edge": '"vietnamese-ai[edge]>=31.3.0,<32.0.0"',
+        "vietnamese-ai-legal": '"vietnamese-ai[legal-rag]>=31.3.0,<32.0.0"',
+        "vietnamese-ai-zkml": '"vietnamese-ai[zkml]>=31.3.0,<32.0.0"',
+        "vietnamese-ai-classic-ml": '"vietnamese-ai[classic-ml]>=31.3.0,<32.0.0"',
+    }
+    for ten_goi, dep_spec in expected_meta_deps.items():
         toml_txt = (ROOT_DIR / "packages" / ten_goi / "pyproject.toml").read_text(encoding="utf-8")
         assert 'version = "31.3.0"' in toml_txt
-        assert '"vietnamese-ai>=31.3.0,<32.0.0"' in toml_txt
+        assert dep_spec in toml_txt
+        assert 'where = ["../.."]' not in toml_txt
+        assert "packages = []" in toml_txt
 
     bc = QuanLyPhatHanhGoi.kiem_tra_san_sang_phat_hanh(ROOT_DIR)
     assert bc["san_sang_phat_hanh"] is True

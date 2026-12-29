@@ -1,7 +1,57 @@
 import html as html_lib
+import re
 from typing import Any, Callable, Dict
 
 from vietnamese_ai.ui.core import Component
+
+_RE_HTML_URL_ATTR = re.compile(
+    r"""(?i)\b(href|src)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))"""
+)
+_RE_EVENT_HANDLER_ATTR = re.compile(
+    r"""(?i)\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+)"""
+)
+_RE_CTRL_WS = re.compile(r"[\x00-\x20\x7f-\x9f]+")
+
+
+def lam_sach_url_an_toan(url: str) -> str:
+    """Giải mã thực thể HTML nhiều lớp và chỉ cho phép giao thức an toàn (`https:`, `http:`, `mailto:`, `/`, `#`)."""
+    decoded = str(url or "")
+    for _ in range(3):
+        nxt = html_lib.unescape(decoded)
+        if nxt == decoded:
+            break
+        decoded = nxt
+    normalized = _RE_CTRL_WS.sub("", decoded).strip()
+    lower = normalized.lower()
+    if (
+        lower.startswith("https://")
+        or lower.startswith("http://")
+        or lower.startswith("mailto:")
+        or lower.startswith("#")
+        or (lower.startswith("/") and not lower.startswith("//"))
+    ):
+        return url
+    return "#blocked"
+
+
+def lam_sach_html_markdown(html_str: str) -> str:
+    """Làm sạch HTML sinh ra từ Markdown: chặn mọi `href`/`src` nguy hiểm sau khi giải mã thực thể HTML và gỡ sự kiện `on*`."""
+    if not html_str:
+        return ""
+
+    def _replace_attr(match: re.Match[str]) -> str:
+        attr_name = match.group(1).lower()
+        val = match.group(2) if match.group(2) is not None else (
+            match.group(3) if match.group(3) is not None else (match.group(4) or "")
+        )
+        safe = lam_sach_url_an_toan(val)
+        if safe == "#blocked":
+            return f'{attr_name}="#blocked"'
+        return f'{attr_name}="{html_lib.escape(val, quote=True)}"'
+
+    cleaned = _RE_HTML_URL_ATTR.sub(_replace_attr, str(html_str))
+    cleaned = _RE_EVENT_HANDLER_ATTR.sub("", cleaned)
+    return cleaned
 
 
 class GiaoDienChat(Component):
@@ -42,6 +92,47 @@ class GiaoDienChat(Component):
 
     def render_js(self) -> str:
         return f"""
+        function sanitizeMarkdownUrl_{self.id}(rawVal) {{
+            let decoded = String(rawVal || '');
+            const ta = document.createElement('textarea');
+            for (let i = 0; i < 3; i++) {{
+                ta.innerHTML = decoded;
+                if (ta.value === decoded) break;
+                decoded = ta.value;
+            }}
+            const norm = decoded.replace(/[\\u0000-\\u0020\\u007f-\\u009f]+/g, '').trim().toLowerCase();
+            if (
+                norm.startsWith('https://') ||
+                norm.startsWith('http://') ||
+                norm.startsWith('mailto:') ||
+                norm.startsWith('#') ||
+                (norm.startsWith('/') && !norm.startsWith('//'))
+            ) {{
+                return rawVal;
+            }}
+            return '#blocked';
+        }}
+
+        function sanitizeMarkdownHtml_{self.id}(rawHtml) {{
+            const tpl = document.createElement('template');
+            tpl.innerHTML = String(rawHtml || '');
+            tpl.content.querySelectorAll('script,iframe,object,embed,style,form').forEach((el) => el.remove());
+            tpl.content.querySelectorAll('*').forEach((el) => {{
+                for (const attr of Array.from(el.attributes)) {{
+                    const name = attr.name.toLowerCase();
+                    if (name.startsWith('on')) {{
+                        el.removeAttribute(attr.name);
+                    }} else if (name === 'href' || name === 'src') {{
+                        const safe = sanitizeMarkdownUrl_{self.id}(attr.value);
+                        if (safe === '#blocked') {{
+                            el.setAttribute(attr.name, '#blocked');
+                        }}
+                    }}
+                }}
+            }});
+            return tpl.innerHTML;
+        }}
+
         document.getElementById('{self.id}_form').addEventListener('submit', async (e) => {{
             e.preventDefault();
             const input_el = document.getElementById('{self.id}_input');
@@ -78,7 +169,7 @@ class GiaoDienChat(Component):
                 document.getElementById(loading_id).remove();
 
                 let safe_reply = escapeHtml(res.reply || '');
-                let html_content = marked.parse(safe_reply).replace(/href\\s*=\\s*["']\\s*javascript:/gi, 'href="#blocked:');
+                let html_content = sanitizeMarkdownHtml_{self.id}(marked.parse(safe_reply));
 
                 messages_el.innerHTML += `
                     <div class="mb-4 flex justify-start">

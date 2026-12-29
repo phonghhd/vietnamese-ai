@@ -98,7 +98,7 @@ def test_cat2_vietnamese_speech_asr_tts_and_ocr(tmp_path):
     assert asr.nhan_dien(sig_a)["van_ban"] == "Mở đèn phòng khách"
 
     # 2. OCR Tiếng Việt (Otsu binarization + Line projection + RAG bridge)
-    ocr = TrichXuatVanBanAnh()
+    ocr = TrichXuatVanBanAnh(cho_phep_metadata_test=True)
     img_path = tmp_path / "hoa_don.png"
     ocr.tao_anh_van_ban("Hóa đơn tiền điện\nTổng thanh toán: 500000 VND", duong_dan_luu=img_path)
 

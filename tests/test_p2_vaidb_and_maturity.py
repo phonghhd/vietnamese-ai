@@ -61,7 +61,7 @@ def _mp_worker_write(args: Tuple[str, str, int, int, str]) -> int:
 def test_vaidb_aes256_gcm_encryption_no_fts5_leak_and_tamper_fail_closed(tmp_path: Path) -> None:
     db_file = tmp_path / "vault_secret.vaidb"
     secret_key = "Enterprise-KMS-VAIDB-Master-2026!"
-    secret_text = "Hợp đồng mật Dự án Sao Mai trị giá 999 tỷ đồng tại Hà Nội."
+    secret_text = "Hợp đồng mật Dự án Sao Mai mã số 999888777 trị giá 999 tỷ đồng tại Hà Nội."
 
     store = KhoTriThucVAIDB(
         duong_dan=db_file,
@@ -86,7 +86,7 @@ def test_vaidb_aes256_gcm_encryption_no_fts5_leak_and_tamper_fail_closed(tmp_pat
 
     # 1. Raw disk bytes MUST NOT contain plaintext sensitive content or source path or metadata
     raw_bytes = db_file.read_bytes()
-    for forbidden in (b"Sao Mai", b"sao mai", b"999", b"TOP_SECRET_SAO_MAI", b"/secure/vault/"):
+    for forbidden in (b"Sao Mai", b"sao mai", b"999888777", b"TOP_SECRET_SAO_MAI", b"/secure/vault/"):
         assert forbidden not in raw_bytes, f"Plaintext leaked on disk: {forbidden!r}"
 
     # 2. Unencrypted SQLite FTS5 virtual table MUST remain completely empty (0 rows)
@@ -121,7 +121,7 @@ def test_vaidb_aes256_gcm_encryption_no_fts5_leak_and_tamper_fail_closed(tmp_pat
         fts_hits = reopened.tim_kiem_fts("Dự án Sao Mai 999", top_k=3)
         assert len(fts_hits) == 1
         assert fts_hits[0]["ma"] == "sec_0"
-        assert fts_hits[0]["loai"] == "fts_encrypted_memory"
+        assert fts_hits[0]["loai"] == "fts5_blind_index"
 
         docs = reopened.danh_sach_tai_lieu()
         assert len(docs) == 1

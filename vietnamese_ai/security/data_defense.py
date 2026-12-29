@@ -20,6 +20,7 @@ import io
 import math
 import re
 import struct
+import threading
 from collections import Counter
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple, Union
@@ -27,6 +28,8 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple, Union
 import numpy as np
 
 from vietnamese_ai.security.data_sanitizer import DataSanitizer
+
+_PIL_MAX_PIXELS_LOCK = threading.Lock()
 
 # =====================================================================
 # 1. KHIÊN BẢO VỆ HÌNH ẢNH & KHỬ ĐỘC CDR (IMAGE SECURITY SHIELD)
@@ -76,24 +79,28 @@ class KhienBaoVeHinhAnh:
             return "png", int(w), int(h)
 
         if raw.startswith(b"\xff\xd8\xff"):
-            # Duyệt các marker JPEG tìm SOF0..SOF3 để lấy kích thước thật trước khi giải nén
+            # Duyệt các marker JPEG (kể cả progressive/differential/arithmetic SOF) để lấy kích thước thật trước khi giải nén
+            sof_markers = {0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF}
             idx = 2
             n = len(raw)
-            while idx + 9 < n:
+            while idx + 2 <= n:
                 if raw[idx] != 0xFF:
                     idx += 1
                     continue
-                marker = raw[idx + 1]
-                while marker == 0xFF and idx + 2 < n:
+                while idx + 1 < n and raw[idx + 1] == 0xFF:
                     idx += 1
-                    marker = raw[idx + 1]
-                if marker in (0xD8, 0xD9) or (0xD0 <= marker <= 0xD7):
+                if idx + 1 >= n:
+                    break
+                marker = raw[idx + 1]
+                if marker == 0x00 or marker == 0x01 or marker == 0xD8 or (0xD0 <= marker <= 0xD7):
                     idx += 2
                     continue
+                if marker == 0xD9:
+                    break
                 if idx + 4 > n:
                     break
                 seg_len = struct.unpack(">H", raw[idx + 2 : idx + 4])[0]
-                if marker in (0xC0, 0xC1, 0xC2, 0xC3) and idx + 9 <= n:
+                if marker in sof_markers and idx + 9 <= n:
                     h, w = struct.unpack(">HH", raw[idx + 5 : idx + 9])
                     return "jpeg", int(w), int(h)
                 if seg_len < 2:
@@ -109,7 +116,21 @@ class KhienBaoVeHinhAnh:
             w, h = struct.unpack("<ii", raw[18:26])
             return "bmp", abs(int(w)), abs(int(h))
 
-        if raw.startswith(b"RIFF") and raw[8:12] == b"WEBP":
+        if raw.startswith(b"RIFF") and len(raw) >= 16 and raw[8:12] == b"WEBP":
+            chunk = raw[12:16]
+            if chunk == b"VP8X" and len(raw) >= 30:
+                w = int.from_bytes(raw[24:27], "little") + 1
+                h = int.from_bytes(raw[27:30], "little") + 1
+                return "webp", int(w), int(h)
+            if chunk == b"VP8 " and len(raw) >= 30 and raw[23:26] == b"\x9d\x01\x2a":
+                w = struct.unpack("<H", raw[26:28])[0] & 0x3FFF
+                h = struct.unpack("<H", raw[28:30])[0] & 0x3FFF
+                return "webp", int(w), int(h)
+            if chunk == b"VP8L" and len(raw) >= 25 and raw[20] == 0x2F:
+                bits = struct.unpack("<I", raw[21:25])[0]
+                w = (bits & 0x3FFF) + 1
+                h = ((bits >> 14) & 0x3FFF) + 1
+                return "webp", int(w), int(h)
             return "webp", 0, 0
 
         dau_sach = raw[:512].lstrip().lower()
@@ -359,24 +380,34 @@ class KhienBaoVeHinhAnh:
             try:
                 from PIL import Image
 
-                Image.MAX_IMAGE_PIXELS = self.gioi_han_pixel
-                with Image.open(io.BytesIO(bytes(anh))) as img:
-                    w, h = img.size
-                    if w * h > self.gioi_han_pixel:
-                        return None
-                    return np.asarray(img.convert("RGB"))
+                with _PIL_MAX_PIXELS_LOCK:
+                    prev_limit = Image.MAX_IMAGE_PIXELS
+                    Image.MAX_IMAGE_PIXELS = self.gioi_han_pixel
+                    try:
+                        with Image.open(io.BytesIO(bytes(anh))) as img:
+                            w, h = img.size
+                            if w * h > self.gioi_han_pixel:
+                                return None
+                            return np.asarray(img.convert("RGB"))
+                    finally:
+                        Image.MAX_IMAGE_PIXELS = prev_limit
             except Exception:
                 return None
         if isinstance(anh, (str, Path)) and Path(anh).is_file():
             try:
                 from PIL import Image
 
-                Image.MAX_IMAGE_PIXELS = self.gioi_han_pixel
-                with Image.open(str(anh)) as img:
-                    w, h = img.size
-                    if w * h > self.gioi_han_pixel:
-                        return None
-                    return np.asarray(img.convert("RGB"))
+                with _PIL_MAX_PIXELS_LOCK:
+                    prev_limit = Image.MAX_IMAGE_PIXELS
+                    Image.MAX_IMAGE_PIXELS = self.gioi_han_pixel
+                    try:
+                        with Image.open(str(anh)) as img:
+                            w, h = img.size
+                            if w * h > self.gioi_han_pixel:
+                                return None
+                            return np.asarray(img.convert("RGB"))
+                    finally:
+                        Image.MAX_IMAGE_PIXELS = prev_limit
             except Exception:
                 return None
         return None
@@ -727,7 +758,11 @@ class PhongThuDuLieu:
         if n > 2500:
             return []
 
-        dists = np.sum((X_arr[:, None, :] - X_arr[None, :, :]) ** 2, axis=-1)
+        # Tránh bùng nổ bộ nhớ (N, N, D) float64: dùng hằng đẳng thức ||a||^2 + ||b||^2 - 2 a@b.T trên float32
+        X_f32 = np.ascontiguousarray(X_arr, dtype=np.float32)
+        norms_sq = np.sum(X_f32 * X_f32, axis=1)
+        dists = norms_sq[:, None] + norms_sq[None, :] - 2.0 * (X_f32 @ X_f32.T)
+        np.maximum(dists, 0.0, out=dists)
         np.fill_diagonal(dists, np.inf)
         nn_idx = np.argpartition(dists, kth=k, axis=1)[:, :k]
 
@@ -1010,7 +1045,13 @@ class CongAnToanDauRa:
     """
 
     MAU_MARKDOWN_BEACON = re.compile(
-        r"!\[[^\]]*\]\(\s*https?://[^)\s]+\s*\)", flags=re.IGNORECASE
+        r"(?:"
+        r"!\[[^\]]*\]\(\s*https?://[^)\s]+\s*\)"
+        r"|!\[[^\]]*\]\[[^\]]+\]"
+        r"|<img\b[^>]*\bsrc\s*=\s*(?:['\"]\s*https?://[^'\"]+['\"]|https?://[^\s>]+)[^>]*>"
+        r"|^\s*\[[^\]]+\]:\s*<?https?://[^\s>]+>?"
+        r")",
+        flags=re.IGNORECASE | re.MULTILINE,
     )
     MAU_URL_RO_RI = re.compile(
         r"https?://[^\s)\"']+[?&](?:api_key|secret|token|password|passwd|exfil|steal|leak)=[^\s)\"']+",

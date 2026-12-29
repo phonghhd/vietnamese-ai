@@ -13,6 +13,9 @@ on:
       - '.github/workflows/draft-pdf.yml'
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   draft-pdf:
     name: Compile JOSS Draft PDF (Inara)

@@ -120,7 +120,7 @@ def test_p4_2_onnx_refuses_missing_tokenizer_and_pull_presets(tmp_path: Path) ->
     assert "bge-m3-onnx" in DANH_MUC_MO_HINH_ONNX_VIET
     assert "bge-reranker-v2-m3-onnx" in DANH_MUC_MO_HINH_ONNX_VIET
 
-    hub = QuanLyMoHinhEdge(thu_muc_luu=tmp_path / "hub")
+    hub = QuanLyMoHinhEdge(thu_muc_luu=tmp_path / "hub", allow_private_url=True)
     dry = hub.tai_mo_hinh("multilingual-e5-small-onnx", chay_that=False)
     assert dry["trang_thai"] == "xem_truoc_dry_run"
     assert dry["url"].endswith(".onnx")

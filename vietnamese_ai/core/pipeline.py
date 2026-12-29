@@ -33,6 +33,15 @@ class Pipeline:
         self.da_fit = False
         self.logger = Logger(ten)
 
+    def __getstate__(self) -> dict:
+        state = self.__dict__.copy()
+        state.pop("logger", None)
+        return state
+
+    def __setstate__(self, state: dict) -> None:
+        self.__dict__.update(state)
+        self.logger = Logger(getattr(self, "ten", "Pipeline"))
+
     def them_buoc(self, ten: str, bo_xu_ly: Any) -> "Pipeline":
         """
         Thêm một bước vào pipeline.

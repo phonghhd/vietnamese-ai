@@ -13,13 +13,21 @@ class DataSanitizer:
     """
 
     MAU_PII = {
-        "so_dien_thoai": r"(?<!\d)(?:\+84|0)(?:(?:3|5|7|8|9)(?:[\s.\-]?\d){8}|2\d(?:[\s.\-]?\d){8,9})(?!\d)",
+        "so_dien_thoai": r"(?<!\d)(?:\+?84[\s.\-]?|0)(?:(?:3|5|7|8|9)(?:[\s.\-]?\d){8}|2\d(?:[\s.\-]?\d){8,9})(?!\d)",
         "email": r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}",
-        "cmnd_cccd": r"\b0(?:0[1-9]|[1-8]\d|9[0-6])\d{9}\b",
         "the_ngan_hang": r"\b\d{4}[\s-]?\d{4}[\s-]?\d{4}[\s-]?\d{4}\b",
+        "cmnd_cccd": r"(?<!\d)(?<!\d[\s.\-])0(?:0[1-9]|[1-8]\d|9[0-6])(?:[\s.\-]?\d){9}(?!\d)(?![\s.\-]\d)",
     }
 
-    _RE_SO_9_12 = re.compile(r"\b(\d{9}|\d{12})\b")
+    _RE_SO_9_12 = re.compile(
+        r"(?<!\d)(?<!\d[\s.\-])("
+        r"\d{3}[\s.\-]\d{3}[\s.\-]\d{3}[\s.\-]\d{3}"
+        r"|\d{3}[\s.\-]\d{3}[\s.\-]\d{6}"
+        r"|\d{4}[\s.\-]\d{4}[\s.\-]\d{4}"
+        r"|\d{12}"
+        r"|\d{9}"
+        r")(?!\d)(?![\s.\-]\d)"
+    )
     _RE_NGU_CANH_CCCD = re.compile(
         r"(?:cccd|cmnd|căn\s*cước|can\s*cuoc|chứng\s*minh|chung\s*minh|định\s*danh|dinh\s*danh|số\s*giấy\s*tờ)\s*(?:công\s*dân|nhân\s*dân|cá\s*nhân)?\s*(?:số|so|no\.?)?\s*[:#\-]?\s*$",
         re.IGNORECASE | re.UNICODE,
@@ -31,10 +39,25 @@ class DataSanitizer:
     _RE_MA_TINH_CCCD_12 = re.compile(r"^0(?:0[1-9]|[1-8]\d|9[0-6])\d{9}$")
 
     MAU_BI_MAT = {
-        "api_key": r"\b(?:vai_[a-fA-F0-9]{16,64}|sk-[a-zA-Z0-9_-]{16,128}|hf_[a-zA-Z0-9]{16,64}|AIza[0-9A-Za-z_-]{20,60})\b",
+        "api_key": (
+            r"\b(?:"
+            r"vai_[a-fA-F0-9]{16,64}"
+            r"|sk-[a-zA-Z0-9_-]{16,128}"
+            r"|hf_[a-zA-Z0-9]{16,64}"
+            r"|AIza[0-9A-Za-z_-]{20,60}"
+            r"|(?:AKIA|ASIA)[0-9A-Z]{16}"
+            r"|gh[pousr]_[A-Za-z0-9]{20,255}"
+            r"|github_pat_[A-Za-z0-9_]{20,255}"
+            r"|xox[baprs]-[0-9A-Za-z-]{10,255}"
+            r")\b"
+        ),
         "jwt_token": r"\beyJ[a-zA-Z0-9_-]{8,}\.[a-zA-Z0-9_-]{8,}\.[a-zA-Z0-9_-]{8,}\b",
-        "private_key": r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----[\s\S]*?-----END (?:RSA |EC |OPENSSH )?PRIVATE KEY-----",
-        "chuoi_ket_noi_db": r"\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis)://[^\s\"']+",
+        "private_key": (
+            r"-----BEGIN (?:(?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY|PGP PRIVATE KEY BLOCK)-----"
+            r"[\s\S]*?"
+            r"-----END (?:(?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY|PGP PRIVATE KEY BLOCK)-----"
+        ),
+        "chuoi_ket_noi_db": r"\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|rediss?|amqps?|mssql)://[^\s\"']+",
     }
 
     THAY_THE = {
@@ -50,14 +73,15 @@ class DataSanitizer:
 
     @classmethod
     def _la_cccd_hop_le(cls, van_ban: str, start: int, end: int, so: str) -> bool:
-        """Phân biệt CCCD/CMND thực tế với số tiền tệ (`100000000 VNĐ`) hoặc mã số kỹ thuật."""
-        hau_to = van_ban[end : min(len(van_ban), end + 16)]
-        if cls._RE_DON_VI_TIEN_TE.match(hau_to):
-            return False
+        """Phân biệt CCCD/CMND thực tế (kể cả có dấu cách/gạch nối) với số tiền tệ (`100000000 VNĐ`)."""
+        digits = re.sub(r"[\s.\-]", "", so)
         tien_to = van_ban[max(0, start - 36) : start]
         if cls._RE_NGU_CANH_CCCD.search(tien_to):
             return True
-        if len(so) == 12 and cls._RE_MA_TINH_CCCD_12.match(so):
+        hau_to = van_ban[end : min(len(van_ban), end + 16)]
+        if cls._RE_DON_VI_TIEN_TE.match(hau_to):
+            return False
+        if len(digits) == 12 and cls._RE_MA_TINH_CCCD_12.match(digits):
             return True
         return False
 
@@ -144,7 +168,7 @@ class DataSanitizer:
 
         la_dataset_obj = hasattr(du_lieu, "train") and isinstance(du_lieu.train, list)
         items = du_lieu.train if la_dataset_obj else (du_lieu if isinstance(du_lieu, list) else None)
-        if items is None or not items or not isinstance(items[0], dict):
+        if items is None or not items or not any(isinstance(it, dict) for it in items):
             return du_lieu, bao_cao
 
         tuong_lua = TuongLuaAI(ngat_ket_noi_khi_phat_hien=False)
@@ -190,7 +214,11 @@ class DataSanitizer:
                 bao_cao["so_mau_da_an_pii"] += 1
             ket_qua_sach.append(mau_moi)
 
-        if not ket_qua_sach and items:
+        if (not ket_qua_sach and items) or (
+            loai_bo_mau_doc
+            and bao_cao["tong_mau_kiem_tra"] > 0
+            and bao_cao["so_mau_dau_doc_bi_loai"] == bao_cao["tong_mau_kiem_tra"]
+        ):
             # Nếu toàn bộ dữ liệu đều bị đầu độc, ném ngoại lệ bảo mật để ngăn huấn luyện mô hình có backdoor
             raise ValueError(
                 "Bảo mật: Toàn bộ tập dữ liệu huấn luyện đều chứa chỉ thị độc hại (Data Poisoning / Prompt Injection)!"
